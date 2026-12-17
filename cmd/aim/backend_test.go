@@ -63,7 +63,7 @@ func TestBackendCmd(t *testing.T) {
 		{
 			name:       "lists backend subcommands",
 			args:       []string{"backend", "llama.cpp", "--help"},
-			wantOutput: []string{"ls", "add", "use", "rm"},
+			wantOutput: []string{"ls", "install"},
 		},
 		{
 			name:    "rejects backend aliases",
@@ -72,18 +72,23 @@ func TestBackendCmd(t *testing.T) {
 		},
 		{
 			name:       "install dry run prints asset url",
-			args:       []string{"backend", "llama.cpp", "add", "b12002", "--dry-run"},
+			args:       []string{"backend", "llama.cpp", "install", "b12002", "--dry-run"},
 			wantOutput: []string{"https://example.test/llama-vulkan.tar.gz"},
 		},
 		{
+			name:       "install without version resolves newest build",
+			args:       []string{"backend", "llama.cpp", "install", "--dry-run"},
+			wantOutput: []string{"b12002-vulkan", "https://example.test/llama-vulkan.tar.gz"},
+		},
+		{
 			name:       "install with variant",
-			args:       []string{"backend", "sd.cpp", "add", "dev", "--variant", "cpu", "--dry-run"},
+			args:       []string{"backend", "sd.cpp", "install", "--variant", "cpu", "--dry-run"},
 			wantOutput: []string{"master-1028-37bc88b-cpu", "https://example.test/sd-cpu.zip"},
 		},
 		{
 			name:       "install help documents stable versions for llama.cpp",
-			args:       []string{"backend", "llama.cpp", "add", "--help"},
-			wantOutput: []string{"vX.Y.Z", "--variant", "--keep", "--no-use", "--dry-run", "--force"},
+			args:       []string{"backend", "llama.cpp", "install", "--help"},
+			wantOutput: []string{"vX.Y.Z", "--variant", "--dry-run"},
 		},
 		{
 			name: "list local reads the root",
@@ -105,8 +110,8 @@ func TestBackendCmd(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name:    "rejects install alias",
-			args:    []string{"backend", "llama.cpp", "install"},
+			name:    "rejects add alias",
+			args:    []string{"backend", "llama.cpp", "add"},
 			wantErr: true,
 		},
 		{
@@ -120,13 +125,13 @@ func TestBackendCmd(t *testing.T) {
 			wantOutput: []string{"llama.cpp", "sd.cpp"},
 		},
 		{
-			name:    "rm requires an argument",
+			name:    "rm is gone",
 			args:    []string{"backend", "sd.cpp", "rm"},
 			wantErr: true,
 		},
 		{
-			name:    "use rejects variant flag",
-			args:    []string{"backend", "llama.cpp", "use", "b1", "--variant", "rocm"},
+			name:    "use is gone",
+			args:    []string{"backend", "llama.cpp", "use", "b1"},
 			wantErr: true,
 		},
 	}
@@ -142,7 +147,6 @@ func TestBackendCmd(t *testing.T) {
 				source:      source,
 				environment: manager.Environment{OS: "linux", Home: base, Lookup: func(key string) string { return "" }},
 				platform:    backend.Platform{OS: "linux", Arch: "amd64"},
-				input:       strings.NewReader(""),
 			}
 			cmd := newRootCmd(func(cfgFile string) error { return nil }, dependencies)
 			var output bytes.Buffer
@@ -159,30 +163,6 @@ func TestBackendCmd(t *testing.T) {
 				if !strings.Contains(output.String(), text) {
 					t.Fatalf("output does not contain %q:\n%s", text, output.String())
 				}
-			}
-		})
-	}
-}
-
-func TestIsTerminal(t *testing.T) {
-	file, err := os.CreateTemp(t.TempDir(), "stdin")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer file.Close()
-
-	tests := []struct {
-		name string
-		file *os.File
-		want bool
-	}{
-		{name: "regular file", file: file, want: false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := isTerminal(tt.file); got != tt.want {
-				t.Fatalf("isTerminal() = %v, want %v", got, tt.want)
 			}
 		})
 	}

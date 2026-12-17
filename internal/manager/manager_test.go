@@ -48,7 +48,7 @@ type managerFixture struct {
 	binDir  string
 }
 
-func newManagerFixture(t *testing.T, input string) managerFixture {
+func newManagerFixture(t *testing.T) managerFixture {
 	t.Helper()
 	fake := newFakeGitHub(t, "v2.0.0", llamaInstallReleases(t))
 	base := t.TempDir()
@@ -59,7 +59,6 @@ func newManagerFixture(t *testing.T, input string) managerFixture {
 	manager.Store.UseSymlinks = runtime.GOOS != "windows"
 	output := &bytes.Buffer{}
 	manager.Output = output
-	manager.Input = strings.NewReader(input)
 	return managerFixture{manager: manager, fake: fake, output: output, root: root, binDir: binDir}
 }
 
@@ -92,6 +91,7 @@ func TestManagerInstall(t *testing.T) {
 	tests := []struct {
 		name          string
 		before        []InstallOptions
+		manualFolder  bool
 		options       InstallOptions
 		wantErr       string
 		wantCurrent   string
@@ -102,82 +102,86 @@ func TestManagerInstall(t *testing.T) {
 		wantDownloads int
 	}{
 		{
-			name:         "latest stable resolves through nightly-tag",
-			options:      InstallOptions{Keep: DefaultKeep},
+			name:         "no version installs newest build",
+			options:      InstallOptions{},
 			wantCurrent:  "b500-vulkan",
 			wantFolders:  []string{"b500-vulkan"},
-			wantOutput:   []string{"v2.0.0 -> b500", "current -> b500-vulkan"},
-			wantNoOutput: []string{"restart"},
+			wantOutput:   []string{"current -> b500-vulkan"},
+			wantNoOutput: []string{"v2.0.0 ->"},
 		},
 		{
 			name:         "dry run prints url only",
-			options:      InstallOptions{Version: "b300", DryRun: true, Keep: DefaultKeep},
+			options:      InstallOptions{Version: "b300", DryRun: true},
 			wantGone:     []string{"b300-vulkan"},
 			wantOutput:   []string{"dry-run", "/download/b300/llama-b300-bin-ubuntu-vulkan-x64.tar.gz"},
 			wantNoOutput: []string{"downloading"},
 		},
 		{
-			name:        "keeps variant of the active build",
-			before:      []InstallOptions{{Version: "b400", Variant: "rocm", Keep: DefaultKeep}},
-			options:     InstallOptions{Version: "b400", Keep: DefaultKeep},
-			wantCurrent: "b400-rocm",
-			wantOutput:  []string{"already on b400-rocm"},
-		},
-		{
-			name:        "no-use leaves current alone",
-			before:      []InstallOptions{{Version: "b300", Keep: DefaultKeep}},
-			options:     InstallOptions{Version: "b200", NoUse: true, Keep: DefaultKeep},
+			name:        "installs a specific build",
+			options:     InstallOptions{Version: "b300"},
 			wantCurrent: "b300-vulkan",
-			wantFolders: []string{"b200-vulkan", "b300-vulkan"},
-			wantOutput:  []string{"not activated"},
+			wantOutput:  []string{"current -> b300-vulkan"},
 		},
 		{
-			name:        "prunes older builds of the same variant",
-			before:      []InstallOptions{{Version: "b200", Keep: 2}, {Version: "b300", Keep: 2}, {Version: "b100", Variant: "cpu", Keep: 2}},
-			options:     InstallOptions{Version: "b400", Variant: "vulkan", Keep: 2},
-			wantCurrent: "b400-vulkan",
-			wantFolders: []string{"b400-vulkan", "b300-vulkan", "b100-cpu"},
-			wantGone:    []string{"b200-vulkan"},
-			wantOutput:  []string{"pruned b200-vulkan"},
+			name:        "stable version resolves to its build",
+			options:     InstallOptions{Version: "v2.0.0"},
+			wantCurrent: "b500-vulkan",
+			wantOutput:  []string{"v2.0.0 -> b500"},
 		},
 		{
-			name:          "already installed activates without download",
-			before:        []InstallOptions{{Version: "b200", NoUse: true, Keep: DefaultKeep}},
-			options:       InstallOptions{Version: "b200", Keep: DefaultKeep},
-			wantCurrent:   "b200-vulkan",
-			wantOutput:    []string{"already downloaded"},
-			wantDownloads: 1,
-		},
-		{
-			name:          "force re-downloads",
-			before:        []InstallOptions{{Version: "b200", Keep: DefaultKeep}},
-			options:       InstallOptions{Version: "b200", Force: true, Keep: DefaultKeep},
-			wantCurrent:   "b200-vulkan",
+			name:          "keeps variant of the active build",
+			before:        []InstallOptions{{Version: "b400", Variant: "rocm"}},
+			options:       InstallOptions{Version: "b400"},
+			wantCurrent:   "b400-rocm",
 			wantDownloads: 2,
 		},
 		{
+			name:        "removes other managed builds",
+			before:      []InstallOptions{{Version: "b300"}},
+			options:     InstallOptions{Version: "b400"},
+			wantCurrent: "b400-vulkan",
+			wantFolders: []string{"b400-vulkan"},
+			wantGone:    []string{"b300-vulkan"},
+			wantOutput:  []string{"removed b300-vulkan"},
+		},
+		{
+			name:        "re-download replaces the same build",
+			before:      []InstallOptions{{Version: "b300"}},
+			options:     InstallOptions{Version: "b300"},
+			wantCurrent: "b300-vulkan",
+			wantFolders: []string{"b300-vulkan"},
+			wantOutput:  []string{"current -> b300-vulkan"},
+		},
+		{
+			name:         "keeps hand placed folders",
+			manualFolder: true,
+			options:      InstallOptions{Version: "b400"},
+			wantCurrent:  "b400-vulkan",
+			wantFolders:  []string{"b400-vulkan", "manual-build"},
+		},
+		{
 			name:    "missing variant lists builds that have it",
-			options: InstallOptions{Version: "b500", Variant: "rocm", Keep: DefaultKeep},
+			options: InstallOptions{Version: "b500", Variant: "rocm"},
 			wantErr: "newest builds that do: b400",
 		},
 		{
 			name:    "unknown variant",
-			options: InstallOptions{Variant: "opencl", Keep: DefaultKeep},
+			options: InstallOptions{Variant: "opencl"},
 			wantErr: `unknown llama.cpp variant "opencl"`,
 		},
 		{
 			name:    "invalid version",
-			options: InstallOptions{Version: "banana", Keep: DefaultKeep},
+			options: InstallOptions{Version: "banana"},
 			wantErr: "not a llama.cpp version",
 		},
 		{
 			name:    "corrupt archive",
-			options: InstallOptions{Version: "b050", Keep: DefaultKeep},
+			options: InstallOptions{Version: "b050"},
 			wantErr: "extract",
 		},
 		{
 			name:     "archive without main binary",
-			options:  InstallOptions{Version: "b040", Keep: DefaultKeep},
+			options:  InstallOptions{Version: "b040"},
 			wantErr:  "contains no llama-server",
 			wantGone: []string{"b040-vulkan"},
 		},
@@ -185,9 +189,12 @@ func TestManagerInstall(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			fixture := newManagerFixture(t, "")
+			fixture := newManagerFixture(t)
 			for _, options := range tt.before {
 				fixture.install(t, options)
+			}
+			if tt.manualFolder {
+				addBuild(t, fixture.manager.Store, "manual-build", nil)
 			}
 			fixture.output.Reset()
 
@@ -240,9 +247,9 @@ func TestManagerInstallWritesStampAndLinks(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("bin links are not used on windows")
 	}
-	fixture := newManagerFixture(t, "")
+	fixture := newManagerFixture(t)
 
-	fixture.install(t, InstallOptions{Keep: DefaultKeep})
+	fixture.install(t, InstallOptions{Version: "v2.0.0"})
 
 	if stamp := ReadStamp(filepath.Join(fixture.root, "b500-vulkan")); stamp != (Stamp{Build: "b500", Variant: "vulkan", Stable: "v2.0.0"}) {
 		t.Fatalf("stamp = %+v", stamp)
@@ -253,161 +260,6 @@ func TestManagerInstallWritesStampAndLinks(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(fixture.binDir, "libggml-base.so")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("shared library was linked: %v", err)
-	}
-}
-
-func TestManagerInstallWindowsMarker(t *testing.T) {
-	fake := newFakeGitHub(t, "b1", []fakeRelease{{tag: "b1", assets: map[string][]byte{
-		"llama-b1-bin-win-cpu-x64.zip": buildZip(t, []testEntry{{name: "llama-server.exe", body: "exe", mode: 0o644}}),
-	}}})
-	root := filepath.Join(t.TempDir(), "llama.cpp")
-	manager := New(withRepository(backend.LlamaCpp), fake.client(), backend.Platform{OS: "windows", Arch: "amd64"}, root, filepath.Join(t.TempDir(), "bin"))
-	output := &bytes.Buffer{}
-	manager.Output = output
-
-	if err := manager.Install(context.Background(), InstallOptions{Variant: "cpu", Keep: DefaultKeep}); err != nil {
-		t.Fatalf("Install() error = %v", err)
-	}
-
-	marker, err := os.ReadFile(filepath.Join(root, CurrentName))
-	if err != nil || strings.TrimSpace(string(marker)) != "b1-cpu" {
-		t.Fatalf("current marker = %q (%v)", marker, err)
-	}
-	if !strings.Contains(output.String(), filepath.Join(root, "b1-cpu", "llama-server.exe")) {
-		t.Fatalf("output %q does not print the binary path", output)
-	}
-}
-
-func TestManagerUse(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("fixture uses symlinks")
-	}
-
-	tests := []struct {
-		name        string
-		argument    string
-		input       string
-		empty       bool
-		wantErr     string
-		wantCurrent string
-		wantOutput  string
-	}{
-		{name: "by version", argument: "b200", wantCurrent: "b200-vulkan"},
-		{name: "by index", argument: "3", wantCurrent: "b100-cpu"},
-		{name: "by folder", argument: "b200-vulkan", wantCurrent: "b200-vulkan"},
-		{name: "already current", argument: "b300", wantCurrent: "b300-vulkan", wantOutput: "already current"},
-		{name: "menu pick", input: "2\n", wantCurrent: "b200-vulkan", wantOutput: "pick a number"},
-		{name: "menu cancel", input: "\n", wantCurrent: "b300-vulkan", wantOutput: "cancelled"},
-		{name: "not installed hints install", argument: "b999", wantErr: "aim backend llama.cpp add b999"},
-		{name: "no builds", argument: "b1", empty: true, wantErr: "no builds in"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			fixture := newManagerFixture(t, tt.input)
-			if !tt.empty {
-				fixture.install(t, InstallOptions{Version: "b100", Variant: "cpu", Keep: DefaultKeep})
-				fixture.install(t, InstallOptions{Version: "b200", Variant: "vulkan", Keep: DefaultKeep})
-				fixture.install(t, InstallOptions{Version: "b300", Keep: DefaultKeep})
-			}
-			fixture.output.Reset()
-
-			err := fixture.manager.Use(tt.argument)
-
-			if tt.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
-					t.Fatalf("Use() error = %v, want %q", err, tt.wantErr)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("Use() error = %v", err)
-			}
-			if got := fixture.current(t); got != tt.wantCurrent {
-				t.Fatalf("current = %q, want %q", got, tt.wantCurrent)
-			}
-			if !strings.Contains(fixture.output.String(), tt.wantOutput) {
-				t.Fatalf("output %q does not contain %q", fixture.output, tt.wantOutput)
-			}
-		})
-	}
-}
-
-func TestManagerUseAmbiguousListsBuilds(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("fixture uses symlinks")
-	}
-	fixture := newManagerFixture(t, "")
-	fixture.install(t, InstallOptions{Version: "b400", Variant: "vulkan", Keep: DefaultKeep})
-	fixture.install(t, InstallOptions{Version: "b400", Variant: "rocm", Keep: DefaultKeep})
-	fixture.install(t, InstallOptions{Version: "b300", Variant: "vulkan", Keep: DefaultKeep})
-
-	err := fixture.manager.Use("b400")
-
-	var ambiguous *AmbiguousBuildError
-	if !errors.As(err, &ambiguous) {
-		t.Fatalf("Use() error = %v, want AmbiguousBuildError", err)
-	}
-	for _, text := range []string{"b400-vulkan", "b400-rocm", "1  ", "2  "} {
-		if !strings.Contains(err.Error(), text) {
-			t.Fatalf("error %q does not contain %q", err, text)
-		}
-	}
-}
-
-func TestManagerRemove(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("fixture uses symlinks")
-	}
-
-	tests := []struct {
-		name        string
-		arguments   []string
-		confirmed   bool
-		interactive bool
-		input       string
-		wantErr     string
-		wantGone    []string
-		wantKept    []string
-	}{
-		{name: "confirmed by flag", arguments: []string{"b200"}, confirmed: true, wantGone: []string{"b200-vulkan"}},
-		{name: "several targets deduplicated", arguments: []string{"b200", "2", "b100-cpu"}, confirmed: true, wantGone: []string{"b200-vulkan", "b100-cpu"}},
-		{name: "refuses active build", arguments: []string{"b300"}, confirmed: true, wantErr: "refusing to delete the active build", wantKept: []string{"b300-vulkan"}},
-		{name: "non tty without yes", arguments: []string{"b200"}, wantErr: "not a terminal", wantKept: []string{"b200-vulkan"}},
-		{name: "interactive yes", arguments: []string{"b200"}, interactive: true, input: "y\n", wantGone: []string{"b200-vulkan"}},
-		{name: "interactive no", arguments: []string{"b200"}, interactive: true, input: "n\n", wantKept: []string{"b200-vulkan"}},
-		{name: "no arguments", wantErr: "rm needs"},
-		{name: "unknown build", arguments: []string{"b999"}, confirmed: true, wantErr: "no installed build matches"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			fixture := newManagerFixture(t, tt.input)
-			fixture.install(t, InstallOptions{Version: "b100", Variant: "cpu", Keep: DefaultKeep})
-			fixture.install(t, InstallOptions{Version: "b200", Variant: "vulkan", Keep: DefaultKeep})
-			fixture.install(t, InstallOptions{Version: "b300", Keep: DefaultKeep})
-			fixture.manager.Interactive = tt.interactive
-
-			err := fixture.manager.Remove(tt.arguments, tt.confirmed)
-
-			if tt.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
-					t.Fatalf("Remove() error = %v, want %q", err, tt.wantErr)
-				}
-			} else if err != nil {
-				t.Fatalf("Remove() error = %v", err)
-			}
-			for _, folder := range tt.wantGone {
-				if fixture.exists(folder) {
-					t.Fatalf("%s still exists", folder)
-				}
-			}
-			for _, folder := range tt.wantKept {
-				if !fixture.exists(folder) {
-					t.Fatalf("%s was deleted", folder)
-				}
-			}
-		})
 	}
 }
 
@@ -440,11 +292,13 @@ func TestManagerList(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			fixture := newManagerFixture(t, "")
-			fixture.install(t, InstallOptions{Version: "b100", Variant: "cpu", Keep: DefaultKeep})
-			fixture.install(t, InstallOptions{Variant: "vulkan", Keep: DefaultKeep})
-			manual := filepath.Join(fixture.root, "manual-build")
-			writeTestFile(t, filepath.Join(manual, "llama-server"), 0o755)
+			fixture := newManagerFixture(t)
+			addBuild(t, fixture.manager.Store, "b500-vulkan", &Stamp{Build: "b500", Variant: "vulkan", Stable: "v2.0.0"})
+			addBuild(t, fixture.manager.Store, "b100-cpu", &Stamp{Build: "b100", Variant: "cpu"})
+			addBuild(t, fixture.manager.Store, "manual-build", nil)
+			if err := fixture.manager.Store.Activate("b500-vulkan"); err != nil {
+				t.Fatal(err)
+			}
 			fixture.output.Reset()
 			fixture.fake.downloads = nil
 

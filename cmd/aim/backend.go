@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"io"
 	"os"
 	"runtime"
 	"strings"
@@ -17,8 +16,6 @@ type backendDependencies struct {
 	source      manager.ReleaseSource
 	environment manager.Environment
 	platform    backend.Platform
-	input       io.Reader
-	interactive bool
 }
 
 func defaultBackendDependencies() backendDependencies {
@@ -27,14 +24,7 @@ func defaultBackendDependencies() backendDependencies {
 		source:      manager.NewGitHub(manager.TokenFromEnvironment(os.Getenv)),
 		environment: manager.Environment{OS: runtime.GOOS, Home: home, Lookup: os.Getenv},
 		platform:    backend.Platform{OS: runtime.GOOS, Arch: runtime.GOARCH},
-		input:       os.Stdin,
-		interactive: isTerminal(os.Stdin),
 	}
-}
-
-func isTerminal(file *os.File) bool {
-	info, err := file.Stat()
-	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
 
 func showHelp(cmd *cobra.Command, args []string) error {
@@ -51,7 +41,7 @@ func newBackendCmd(dependencies backendDependencies) *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "backend",
-		Short: "Add, list, switch and remove prebuilt backends (" + strings.Join(backend.Names(), ", ") + ")",
+		Short: "Install and list prebuilt backends (" + strings.Join(backend.Names(), ", ") + ")",
 		Args:  cobra.NoArgs,
 		RunE:  showHelp,
 		PersistentPreRun: func(cmd *cobra.Command, args []string) {
@@ -88,16 +78,12 @@ func newBackendDescriptorCmd(descriptor backend.Descriptor, dependencies backend
 		}
 		backendManager := manager.New(descriptor, dependencies.source, dependencies.platform, root, binDir)
 		backendManager.Output = command.OutOrStdout()
-		backendManager.Input = dependencies.input
-		backendManager.Interactive = dependencies.interactive
 		return backendManager, nil
 	}
 
 	cmd.AddCommand(
 		newBackendListCmd(newManager),
 		newBackendInstallCmd(descriptor, newManager),
-		newBackendUseCmd(newManager),
-		newBackendRemoveCmd(newManager),
 	)
 
 	return cmd
@@ -132,11 +118,11 @@ func newBackendListCmd(newManager managerFactory) *cobra.Command {
 }
 
 func newBackendInstallCmd(descriptor backend.Descriptor, newManager managerFactory) *cobra.Command {
-	options := manager.InstallOptions{Keep: manager.DefaultKeep}
+	options := manager.InstallOptions{}
 
 	cmd := &cobra.Command{
-		Use:   "add [VERSION]",
-		Short: "Download a release and switch to it",
+		Use:   "install [VERSION]",
+		Short: "Download a build, switch to it and remove the others",
 		Long:  installLongHelp(descriptor),
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -151,19 +137,16 @@ func newBackendInstallCmd(descriptor backend.Descriptor, newManager managerFacto
 		},
 	}
 	cmd.Flags().StringVar(&options.Variant, "variant", "", "prebuilt variant: "+strings.Join(descriptor.Variants, ", ")+" (default: variant of the active build, else "+descriptor.DefaultVariant+")")
-	cmd.Flags().BoolVarP(&options.Force, "force", "f", false, "re-download even if already installed")
 	cmd.Flags().BoolVar(&options.DryRun, "dry-run", false, "print the resolved asset URL only")
-	cmd.Flags().BoolVar(&options.NoUse, "no-use", false, "download only, do not switch current")
-	cmd.Flags().IntVar(&options.Keep, "keep", manager.DefaultKeep, "builds of the same variant to keep when pruning (0 = never prune)")
 
 	return cmd
 }
 
 func installLongHelp(descriptor backend.Descriptor) string {
-	lines := []string{"Download a " + descriptor.Name + " release and switch to it.", "", "VERSION:"}
+	lines := []string{"Download a " + descriptor.Name + " build, switch to it and remove the other installed builds.", "", "VERSION:"}
 	if descriptor.SupportsStable() {
 		lines = append(lines,
-			"  latest | stable   newest stable release (default)",
+			"  latest | stable   newest build (default)",
 			"  dev | nightly     newest build",
 			"  vX.Y.Z            that stable release, resolved to its build",
 			"  bNNNNN | NNNNN    that build",
@@ -176,43 +159,4 @@ func installLongHelp(descriptor backend.Descriptor) string {
 		)
 	}
 	return strings.Join(lines, "\n")
-}
-
-func newBackendUseCmd(newManager managerFactory) *cobra.Command {
-	return &cobra.Command{
-		Use:   "use [VERSION|INDEX|FOLDER]",
-		Short: "Switch to an installed build (menu without argument)",
-		Args:  cobra.MaximumNArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			backendManager, err := newManager(cmd)
-			if err != nil {
-				return err
-			}
-			argument := ""
-			if len(args) == 1 {
-				argument = args[0]
-			}
-			return backendManager.Use(argument)
-		},
-	}
-}
-
-func newBackendRemoveCmd(newManager managerFactory) *cobra.Command {
-	var confirmed bool
-
-	cmd := &cobra.Command{
-		Use:   "rm VERSION|INDEX|FOLDER...",
-		Short: "Delete installed builds (never the active one)",
-		Args:  cobra.MinimumNArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			backendManager, err := newManager(cmd)
-			if err != nil {
-				return err
-			}
-			return backendManager.Remove(args, confirmed)
-		},
-	}
-	cmd.Flags().BoolVarP(&confirmed, "yes", "y", false, "skip confirmation")
-
-	return cmd
 }

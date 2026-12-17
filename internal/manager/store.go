@@ -6,9 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -16,17 +14,13 @@ import (
 )
 
 const (
-	CurrentName         = "current"
-	stagingPrefix       = ".staging-"
-	pendingCurrentName  = CurrentName + ".new"
-	executableBits      = 0o111
-	unknownBuildNumber  = -1
-	currentMarkerMode   = 0o644
-	listIndexMaxDigits  = 2
-	ambiguousBuildIndex = "%4d  %s"
+	CurrentName        = "current"
+	stagingPrefix      = ".staging-"
+	pendingCurrentName = CurrentName + ".new"
+	executableBits     = 0o111
+	unknownBuildNumber = -1
+	currentMarkerMode  = 0o644
 )
-
-var listIndexPattern = regexp.MustCompile(fmt.Sprintf(`^\d{1,%d}$`, listIndexMaxDigits))
 
 type Build struct {
 	Index   int
@@ -46,21 +40,6 @@ type Store struct {
 	Platform    backend.Platform
 	UseSymlinks bool
 }
-
-type AmbiguousBuildError struct {
-	Argument string
-	Matches  []Build
-}
-
-func (e *AmbiguousBuildError) Error() string {
-	lines := []string{fmt.Sprintf("%q matches several builds; pick one by index or folder name:", e.Argument)}
-	for _, build := range e.Matches {
-		lines = append(lines, fmt.Sprintf(ambiguousBuildIndex, build.Index, build.Folder))
-	}
-	return strings.Join(lines, "\n")
-}
-
-var ErrNoMatchingBuild = errors.New("no installed build matches")
 
 func (s Store) MainBinaryPath(folder string) string {
 	return filepath.Join(s.Root, folder, backend.ExecutableName(s.Descriptor.MainBinary, s.Platform.OS))
@@ -172,96 +151,8 @@ func (s Store) Activate(folder string) error {
 	return os.Rename(pending, filepath.Join(s.Root, CurrentName))
 }
 
-func (s Store) Find(argument string, builds []Build) (Build, error) {
-	for _, build := range builds {
-		if build.Folder == argument {
-			return build, nil
-		}
-	}
-	if listIndexPattern.MatchString(argument) {
-		index, _ := strconv.Atoi(argument)
-		if index < 1 || index > len(builds) {
-			return Build{}, fmt.Errorf("index %d out of range (1-%d)", index, len(builds))
-		}
-		return builds[index-1], nil
-	}
-	matches := s.matchVersion(argument, builds)
-	if len(matches) == 0 {
-		matches = matchSubstring(argument, builds)
-	}
-	switch len(matches) {
-	case 0:
-		return Build{}, fmt.Errorf("%w %q", ErrNoMatchingBuild, argument)
-	case 1:
-		return matches[0], nil
-	default:
-		return Build{}, &AmbiguousBuildError{Argument: argument, Matches: matches}
-	}
-}
-
-func (s Store) matchVersion(argument string, builds []Build) []Build {
-	version, err := s.Descriptor.ParseVersion(argument)
-	if err != nil {
-		return nil
-	}
-	var matches []Build
-	for _, build := range builds {
-		switch version.Kind {
-		case backend.VersionStable:
-			if build.Stable == version.Tag {
-				matches = append(matches, build)
-			}
-		case backend.VersionBuild:
-			if build.Build != "" && (build.Build == version.Tag || (version.Tag == "" && build.Number == version.Number)) {
-				matches = append(matches, build)
-			}
-		}
-	}
-	return matches
-}
-
-func matchSubstring(argument string, builds []Build) []Build {
-	var matches []Build
-	for _, build := range builds {
-		if strings.Contains(build.Folder, argument) {
-			matches = append(matches, build)
-		}
-	}
-	return matches
-}
-
 func (s Store) Remove(build Build) error {
 	return os.RemoveAll(build.Path)
-}
-
-func (s Store) Prune(variant string, keep int, protected string) ([]string, error) {
-	if keep <= 0 {
-		return nil, nil
-	}
-	builds, err := s.Builds()
-	if err != nil {
-		return nil, err
-	}
-	current, err := s.Current()
-	if err != nil {
-		return nil, err
-	}
-	var pruned []string
-	kept := 0
-	for _, build := range builds {
-		if !build.Managed || build.Variant != variant {
-			continue
-		}
-		kept++
-		if kept <= keep || build.Folder == current || build.Folder == protected {
-			continue
-		}
-		if err := s.Remove(build); err != nil {
-			return pruned, err
-		}
-		pruned = append(pruned, build.Folder)
-	}
-	return pruned, nil
 }
 
 func (s Store) NewStaging() (string, error) {

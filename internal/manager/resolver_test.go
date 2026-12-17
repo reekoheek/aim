@@ -42,10 +42,10 @@ func TestResolverResolve(t *testing.T) {
 		wantStable string
 		wantErr    bool
 	}{
-		{name: "llama latest via nightly-tag", descriptor: backend.LlamaCpp, latest: "v1.1.0", releases: llamaFakeReleases(), spec: "latest", wantBuild: "b299", wantStable: "v1.1.0"},
+		{name: "llama latest is newest build", descriptor: backend.LlamaCpp, latest: "v1.1.0", releases: llamaFakeReleases(), spec: "latest", wantBuild: "b300"},
 		{name: "llama stable via body link", descriptor: backend.LlamaCpp, latest: "v1.1.0", releases: llamaFakeReleases(), spec: "v1.0", wantBuild: "b297", wantStable: "v1.0.0"},
 		{name: "llama stable without build fails", descriptor: backend.LlamaCpp, latest: "v1.1.0", releases: llamaFakeReleases(), spec: "v0.9.0", wantErr: true},
-		{name: "llama latest that is a build", descriptor: backend.LlamaCpp, latest: "b300", releases: llamaFakeReleases(), spec: "", wantBuild: "b300"},
+		{name: "llama empty spec is newest build", descriptor: backend.LlamaCpp, latest: "b300", releases: llamaFakeReleases(), spec: "", wantBuild: "b300"},
 		{name: "llama dev", descriptor: backend.LlamaCpp, latest: "v1.1.0", releases: llamaFakeReleases(), spec: "nightly", wantBuild: "b300"},
 		{name: "llama build tag", descriptor: backend.LlamaCpp, latest: "v1.1.0", releases: llamaFakeReleases(), spec: "b298", wantBuild: "b298"},
 		{name: "llama bare number", descriptor: backend.LlamaCpp, latest: "v1.1.0", releases: llamaFakeReleases(), spec: "298", wantBuild: "b298"},

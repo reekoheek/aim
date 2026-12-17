@@ -49,8 +49,7 @@ type Platform struct {
 type VersionKind int
 
 const (
-	VersionLatest VersionKind = iota
-	VersionDev
+	VersionDev VersionKind = iota
 	VersionStable
 	VersionBuild
 )
@@ -87,8 +86,7 @@ type Descriptor struct {
 }
 
 var (
-	latestSpecs      = map[string]bool{"": true, "latest": true, "stable": true}
-	devSpecs         = map[string]bool{"dev": true, "nightly": true, "edge": true, "master": true, "latest-dev": true}
+	devSpecs         = map[string]bool{"": true, "latest": true, "stable": true, "dev": true, "nightly": true, "edge": true, "master": true, "latest-dev": true}
 	looseStableSpec  = regexp.MustCompile(`^v?\d+\.\d+(\.\d+)?$`)
 	buildNumberSpec  = regexp.MustCompile(`^\d{3,}$`)
 	toolkitDigitSpec = regexp.MustCompile(`\d+`)
@@ -100,12 +98,6 @@ func (d Descriptor) SupportsStable() bool {
 
 func (d Descriptor) ParseVersion(spec string) (Version, error) {
 	trimmed := strings.TrimSpace(spec)
-	if latestSpecs[trimmed] {
-		if d.SupportsStable() {
-			return Version{Kind: VersionLatest}, nil
-		}
-		return Version{Kind: VersionDev}, nil
-	}
 	if devSpecs[trimmed] {
 		return Version{Kind: VersionDev}, nil
 	}

@@ -14,9 +14,9 @@ func TestDescriptorParseVersion(t *testing.T) {
 		want       Version
 		wantErr    bool
 	}{
-		{name: "llama empty is latest stable", descriptor: LlamaCpp, spec: "", want: Version{Kind: VersionLatest}},
-		{name: "llama latest", descriptor: LlamaCpp, spec: "latest", want: Version{Kind: VersionLatest}},
-		{name: "llama stable", descriptor: LlamaCpp, spec: "stable", want: Version{Kind: VersionLatest}},
+		{name: "llama empty is latest build", descriptor: LlamaCpp, spec: "", want: Version{Kind: VersionDev}},
+		{name: "llama latest", descriptor: LlamaCpp, spec: "latest", want: Version{Kind: VersionDev}},
+		{name: "llama stable", descriptor: LlamaCpp, spec: "stable", want: Version{Kind: VersionDev}},
 		{name: "llama dev", descriptor: LlamaCpp, spec: "dev", want: Version{Kind: VersionDev}},
 		{name: "llama nightly", descriptor: LlamaCpp, spec: "nightly", want: Version{Kind: VersionDev}},
 		{name: "llama full stable tag", descriptor: LlamaCpp, spec: "v1.2.3", want: Version{Kind: VersionStable, Tag: "v1.2.3"}},

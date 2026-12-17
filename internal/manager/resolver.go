@@ -53,15 +53,6 @@ func (r Resolver) Resolve(ctx context.Context, version backend.Version) (Resolut
 
 func (r Resolver) resolveTags(ctx context.Context, version backend.Version) (Resolution, error) {
 	switch version.Kind {
-	case backend.VersionLatest:
-		release, err := r.Source.LatestRelease(ctx, r.Descriptor.Repository)
-		if err != nil {
-			return Resolution{}, err
-		}
-		if r.Descriptor.IsBuildTag(release.Tag) {
-			return Resolution{Build: release.Tag}, nil
-		}
-		return r.resolveStable(ctx, release)
 	case backend.VersionStable:
 		release, err := r.Source.ReleaseByTag(ctx, r.Descriptor.Repository, version.Tag)
 		if err != nil {
