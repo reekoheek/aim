@@ -88,7 +88,7 @@ func TestBackendCmd(t *testing.T) {
 		{
 			name:       "install help documents stable versions for llama.cpp",
 			args:       []string{"backend", "llama.cpp", "install", "--help"},
-			wantOutput: []string{"vX.Y.Z", "--variant", "--dry-run"},
+			wantOutput: []string{"vX.Y.Z", "--variant", "--dry-run", "--force"},
 		},
 		{
 			name: "list local reads the root",

@@ -50,6 +50,7 @@ type InstallOptions struct {
 	Version string
 	Variant string
 	DryRun  bool
+	Force   bool
 }
 
 func (m *Manager) Install(ctx context.Context, options InstallOptions) error {
@@ -71,12 +72,19 @@ func (m *Manager) Install(ctx context.Context, options InstallOptions) error {
 	}
 	folder := m.Descriptor.FolderName(resolution.Build, variant)
 	m.printf("%s (%s) %s\n", describeResolution(resolution), variant, asset.Name)
+	alreadyInstalled := !options.Force && m.Store.hasMainBinary(folder)
 	if options.DryRun {
+		if alreadyInstalled {
+			m.printf("dry-run: %s already installed, would switch to it\n", folder)
+			return nil
+		}
 		m.printf("dry-run: would install %s from\n   %s\n", folder, asset.URL)
 		return nil
 	}
 
-	if err := m.download(ctx, asset, resolution.Build, folder); err != nil {
+	if alreadyInstalled {
+		m.printf("%s already installed, use --force to download again\n", folder)
+	} else if err := m.download(ctx, asset, resolution.Build, folder); err != nil {
 		return err
 	}
 	if err := WriteStamp(m.Store.BuildPath(folder), Stamp{Build: resolution.Build, Variant: variant, Stable: resolution.Stable}); err != nil {

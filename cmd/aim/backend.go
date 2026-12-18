@@ -138,6 +138,7 @@ func newBackendInstallCmd(descriptor backend.Descriptor, newManager managerFacto
 	}
 	cmd.Flags().StringVar(&options.Variant, "variant", "", "prebuilt variant: "+strings.Join(descriptor.Variants, ", ")+" (default: variant of the active build, else "+descriptor.DefaultVariant+")")
 	cmd.Flags().BoolVar(&options.DryRun, "dry-run", false, "print the resolved asset URL only")
+	cmd.Flags().BoolVarP(&options.Force, "force", "f", false, "download again even if the build is already installed")
 
 	return cmd
 }

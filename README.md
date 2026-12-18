@@ -275,12 +275,13 @@ Native support for **Linux**, **macOS**, and **Windows**. Pure Go, no `cgo`, no 
 aim backend llama.cpp install                   # newest build, variant of the active build or vulkan
 aim backend llama.cpp install b6500 --variant rocm
 aim backend llama.cpp install v1.2.3 --dry-run  # prints the resolved asset URL only
+aim backend llama.cpp install b6500 -f          # download again even if already installed
 aim backend sd.cpp install 412 --variant cpu    # master-412-<sha>
 aim backend llama.cpp ls                        # installed builds + upstream releases
 aim backend llama.cpp ls -l                     # local only, no network
 ```
 
-`install` downloads the build, switches to it and removes the other builds it manages; folders it did not install are never touched. The channel is always `dev` (nightly): there is no separate stable install.
+`install` downloads the build, switches to it and removes the other builds it manages; a build that is already installed is not downloaded again unless `-f/--force` is given; folders it did not install are never touched. The channel is always `dev` (nightly): there is no separate stable install.
 
 Versions:
 
@@ -294,7 +295,7 @@ Versions:
 | Subcommand | Flags |
 |------------|-------|
 | `ls` | `-n N` upstream builds to show (default 10), `-a/--all` (40), `-l/--local` installed only, no network |
-| `install [VERSION]` | `--variant`, `--dry-run` print the resolved asset URL only |
+| `install [VERSION]` | `--variant`, `--dry-run` print the resolved asset URL only, `-f/--force` download again even if already installed |
 
 Layout:
 
