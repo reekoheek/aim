@@ -24,6 +24,7 @@ import (
 
 const (
 	slotFileExtension     = ".bin"
+	slotMetadataExtension = ".json"
 	slotDigestSeparator   = "\x00"
 	slotDigestLength      = 16
 	maxSlotSweepInterval  = time.Hour
@@ -448,13 +449,22 @@ func pruneSlots(dir string, expiration time.Duration, maxFiles int, now time.Tim
 		default:
 			continue
 		}
-		if err := os.Remove(filepath.Join(dir, file.name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := removeSlotFile(filepath.Join(dir, file.name)); err != nil {
 			errs = append(errs, err)
 			continue
 		}
 		pruned = append(pruned, prunedSlot{name: file.name, reason: reason})
 	}
 	return pruned, errors.Join(errs...)
+}
+
+func removeSlotFile(path string) error {
+	for _, name := range []string{path + slotMetadataExtension, path} {
+		if err := os.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
 }
 
 func listSlotFiles(dir string) ([]slotFileInfo, error) {

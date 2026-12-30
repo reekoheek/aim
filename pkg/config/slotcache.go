@@ -8,7 +8,10 @@ import (
 	"strings"
 )
 
-const slotSavePathFlag = "--slot-save-path"
+const (
+	slotSavePathFlag     = "--slot-save-path"
+	defaultParallelSlots = "1"
+)
 
 var (
 	parallelFlags  = []string{"-np", "--parallel"}
@@ -23,7 +26,7 @@ func slotCacheParallelSlots(model Model, settings LlamaSlotCache) (int, error) {
 		return 0, errors.New("path is empty and the user cache folder is unknown, set path")
 	}
 
-	parallel := ""
+	parallel := defaultParallelSlots
 	for i, arg := range model.Args {
 		flag := llamaServerFlag(arg)
 		switch {
@@ -31,12 +34,12 @@ func slotCacheParallelSlots(model Model, settings LlamaSlotCache) (int, error) {
 			return 0, fmt.Errorf("sets %s itself, remove %s", slotSavePathFlag, arg)
 		case slices.Contains(unifiedKVFlags, flag):
 			return 0, fmt.Errorf("does not support %s: unified KV purges idle slots that aim keeps cached", arg)
-		case slices.Contains(parallelFlags, flag) && i+1 < len(model.Args):
+		case slices.Contains(parallelFlags, flag):
+			if i+1 == len(model.Args) {
+				return 0, fmt.Errorf("needs a slot count after %s", arg)
+			}
 			parallel = model.Args[i+1]
 		}
-	}
-	if parallel == "" {
-		return 0, errors.New("needs the slot count in args, such as -np, 1")
 	}
 	slots, err := strconv.Atoi(parallel)
 	if err != nil || slots < 1 {

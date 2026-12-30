@@ -95,6 +95,19 @@ func TestPruneSlots(t *testing.T) {
 			wantRemaining: []string{"fresh.bin"},
 		},
 		{
+			name: "metadata next to a slot follows it and does not count as a slot",
+			files: map[string]time.Duration{
+				"old.bin":        2 * time.Hour,
+				"old.bin.json":   2 * time.Hour,
+				"fresh.bin":      time.Minute,
+				"fresh.bin.json": 2 * time.Hour,
+			},
+			expiration:    time.Hour,
+			maxFiles:      1,
+			wantPruned:    []prunedSlot{{name: "old.bin", reason: slotPruneReasonExpiry}},
+			wantRemaining: []string{"fresh.bin", "fresh.bin.json"},
+		},
+		{
 			name:          "slot exactly at expiration kept",
 			files:         map[string]time.Duration{"edge.bin": time.Hour},
 			expiration:    time.Hour,

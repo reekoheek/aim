@@ -38,27 +38,21 @@ middlewares:
     max_files: 3                       # 0 = no limit
 
 templates:                             # optional, argument lists shared by local models
-  llama:
-    - "--host"
-    - "${HOST}"
-    - "--port"
-    - "${PORT}"
-    - "--offline"
-    - "--no-ui"
-    - "--no-cors-credentials"
-    - "--cors-origins"
-    - "localhost"
-    - "--log-colors"
-    - "off"
-    - "-ngl"
-    - "999"
-    - "-fa"
-    - "on"
-  spec-mtp:
-    - "--spec-type"
-    - "draft-mtp"
-    - "--spec-draft-n-max"
-    - "3"
+  llama: [
+    "--host", "${HOST}",
+    "--port", "${PORT}",
+    "--offline",
+    "--no-ui",
+    "--no-cors-credentials",
+    "--cors-origins", "localhost",
+    "--log-colors", "off",
+    "-ngl", "999",
+    "-fa", "on",
+  ]
+  spec-mtp: [
+    "--spec-type", "draft-mtp",
+    "--spec-draft-n-max", "3",
+  ]
 
 providers:
   local-big:                           # one running server at a time
@@ -86,19 +80,14 @@ models:
     bin: llama-server
     middlewares: [llama-slot-cache]
     template: [llama, spec-mtp]
-    args:
-      - "-hf"
-      - "byteshape/Qwen3.6-35B-A3B-MTP-GGUF"
-      - "-hff"
-      - "Qwen3.6-35B-A3B-IQ4_XS-4.19bpw.gguf"
-      - "-np"
-      - "2"
-      - "-c"
-      - "256000"  # 2 slots of 128000 tokens each
-      - "--temp"
-      - "0.6"
-      - "--top-k"
-      - "20"
+    args: [
+      "-hf", "byteshape/Qwen3.6-35B-A3B-MTP-GGUF",
+      "-hff", "Qwen3.6-35B-A3B-IQ4_XS-4.19bpw.gguf",
+      "-np", "2",
+      "-c", "256000",  # 2 slots of 128000 tokens each
+      "--temp", "0.6",
+      "--top-k", "20",
+    ]
   openai/gpt-4:
     type: chat-completion
     provider: openai
@@ -180,7 +169,8 @@ This middleware keeps llama-server's KV cache per session, in its slots and on d
 
 A session is the `X-Session-Affinity` header, else Claude Code's `X-Claude-Code-Session-Id`; requests with neither share one session, and a request that also carries `X-Claude-Code-Agent-Id` is a session of its own, so each subagent gets its own slot. A session keeps its slot while it is in use. A session that has no slot takes an empty one, or else the least recently used free slot: that slot's session is saved as a `.bin` file under `path`, and the incoming session is restored from its file. Every unsaved slot is also saved before the server stops. Requests wait while every slot is busy; a request whose session already holds a busy slot waits for that slot and is served before other waiting requests.
 
-- `-np` (or `--parallel`) is required in the arguments and sets the number of slots
+- `-np` (or `--parallel`) in the arguments sets the number of slots; without it aim uses one. Always write it for llama-server, which picks its own count otherwise
+- it also works for servers with the same slot API that take `--slot-save-path`, such as shifter
 - the middleware sets `--slot-save-path` itself, so writing it is an error. So are `-kvu`, `--kv-unified`, `-no-kvu`, `--no-kv-unified` and `--kv-unified-per-slot`: with a unified KV pool llama-server purges idle slots to make room, which throws away the sessions aim keeps in them
 - files unused for longer than `expiration` are deleted, and only the `max_files` most recently used are kept. A file counts as used when it is saved or when its session is requested again. Both limits apply after a session switch, on startup and then periodically (every `expiration`, at most hourly)
 
@@ -196,24 +186,17 @@ models:
     bin: sd-server
     health_path: /v1/models
     start_timeout: 300
-    args:
-      - "--listen-ip"
-      - "${HOST}"
-      - "--listen-port"
-      - "${PORT}"
-      - "--diffusion-model"
-      - "/models/flux1-schnell-q4_k.gguf"
-      - "--vae"
-      - "/models/ae.safetensors"
-      - "--clip_l"
-      - "/models/clip_l.safetensors"
-      - "--t5xxl"
-      - "/models/t5xxl_fp16.safetensors"
-      - "--cfg-scale"
-      - "1.0"
-      - "--steps"
-      - "4"
-      - "--offload-to-cpu"
+    args: [
+      "--listen-ip", "${HOST}",
+      "--listen-port", "${PORT}",
+      "--diffusion-model", "/models/flux1-schnell-q4_k.gguf",
+      "--vae", "/models/ae.safetensors",
+      "--clip_l", "/models/clip_l.safetensors",
+      "--t5xxl", "/models/t5xxl_fp16.safetensors",
+      "--cfg-scale", "1.0",
+      "--steps", "4",
+      "--offload-to-cpu",
+    ]
 ```
 
 #### loom
@@ -228,10 +211,11 @@ models:
     model: muse-glimmer-1.5
     bin: loom-serve
     start_timeout: 120
-    args:
-      - "--model=/path/to/glimmer.json"
-      - "--device=amdgpu"
-      - "--listen=${HOST}:${PORT}"
+    args: [
+      "--model=/path/to/glimmer.json",
+      "--device=amdgpu",
+      "--listen=${HOST}:${PORT}",
+    ]
 ```
 
 ## Usage
@@ -265,13 +249,11 @@ models:
     provider: local-small
     bin: llama-server
     template: llama
-    args:
-      - "-hf"
-      - "ggml-org/Julia-1-GGUF:Q8_0"
-      - "-np"
-      - "8"
-      - "-c"
-      - "16384"
+    args: [
+      "-hf", "ggml-org/Julia-1-GGUF:Q8_0",
+      "-np", "8",
+      "-c", "16384",
+    ]
 ```
 
 ### Messages endpoint
