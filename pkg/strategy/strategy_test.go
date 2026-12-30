@@ -1,6 +1,7 @@
 package strategy
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -118,5 +119,17 @@ func TestRequestWriteError(t *testing.T) {
 				t.Errorf("body %s is not valid JSON", recorder.Body)
 			}
 		})
+	}
+}
+
+func TestFuncHandlePassesRequestThrough(t *testing.T) {
+	want := &Request{Body: []byte("body")}
+	var got *Request
+	Func(func(ctx context.Context, w http.ResponseWriter, req *Request) {
+		got = req
+	}).Handle(context.Background(), nil, want)
+
+	if got != want {
+		t.Errorf("request %+v, want %+v", got, want)
 	}
 }

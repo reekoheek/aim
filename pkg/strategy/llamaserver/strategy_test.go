@@ -51,9 +51,8 @@ func TestHandleSwitchesModelWhileRequestInFlight(t *testing.T) {
 	supervisor := newTestSupervisor(t, cfg)
 
 	first := handleAsync(supervisor, cfg, "a", "session", 800*time.Millisecond)
-	waitUntil(t, handleTimeout, "first request holding the slot", func() bool {
-		slots := currentSlots(supervisor)
-		return slots != nil && busySlots(slots) == 1
+	waitUntil(t, handleTimeout, "first request reaching the server", func() bool {
+		return len(recordedByFake(t)) == 1
 	})
 	second := handleAsync(supervisor, cfg, "b", "session", 0)
 
@@ -71,6 +70,11 @@ func TestHandleSwitchesModelWhileRequestInFlight(t *testing.T) {
 	if got := currentServer(supervisor).Selector(); got != "b" {
 		t.Errorf("current model %q, want %q", got, "b")
 	}
+	expectRecorded(t,
+		inferenceRecord(strategy.ChatCompletionsPath, "0"),
+		slotRecord("save", 0, "a", "session"),
+		inferenceRecord(strategy.ChatCompletionsPath, "0"),
+	)
 }
 
 func TestHandleServesSessionsInParallelUpToSlotCount(t *testing.T) {
@@ -79,9 +83,17 @@ func TestHandleServesSessionsInParallelUpToSlotCount(t *testing.T) {
 		name         string
 		slots        int
 		wantParallel bool
+		wantReceived []string
 	}{
-		{name: "one slot queues the second session", slots: 1, wantParallel: false},
-		{name: "two slots serve both sessions at once", slots: 2, wantParallel: true},
+		{name: "one slot queues the second session", slots: 1, wantParallel: false, wantReceived: []string{
+			inferenceRecord(strategy.ChatCompletionsPath, "0"),
+			slotRecord("save", 0, "a", "slow"),
+			inferenceRecord(strategy.ChatCompletionsPath, "0"),
+		}},
+		{name: "two slots serve both sessions at once", slots: 2, wantParallel: true, wantReceived: []string{
+			inferenceRecord(strategy.ChatCompletionsPath, "0"),
+			inferenceRecord(strategy.ChatCompletionsPath, "1"),
+		}},
 	}
 
 	for _, tt := range tests {
@@ -91,9 +103,8 @@ func TestHandleServesSessionsInParallelUpToSlotCount(t *testing.T) {
 			supervisor := newTestSupervisor(t, cfg)
 
 			slow := handleAsync(supervisor, cfg, "a", "slow", slowRequest)
-			waitUntil(t, handleTimeout, "slow request holding a slot", func() bool {
-				slots := currentSlots(supervisor)
-				return slots != nil && busySlots(slots) == 1
+			waitUntil(t, handleTimeout, "slow request reaching the server", func() bool {
+				return len(recordedByFake(t)) == 1
 			})
 			start := time.Now()
 			fast := handleAsync(supervisor, cfg, "a", "fast", 0)
@@ -107,6 +118,7 @@ func TestHandleServesSessionsInParallelUpToSlotCount(t *testing.T) {
 			if status := receiveWithin(t, slow, handleTimeout, "slow request"); status != http.StatusOK {
 				t.Errorf("slow request status %d, want %d", status, http.StatusOK)
 			}
+			expectRecorded(t, tt.wantReceived...)
 		})
 	}
 }
@@ -136,10 +148,8 @@ func TestHandleKeepsSlotForSessionWhateverTheUpstreamStatus(t *testing.T) {
 			if recorder.Code != tt.status {
 				t.Fatalf("status %d, want %d", recorder.Code, tt.status)
 			}
-			slot := currentSlots(supervisor).slots[0]
-			if slot.session != "session" || !slot.unsaved {
-				t.Errorf("slot session %q unsaved %v, want %q unsaved true", slot.session, slot.unsaved, "session")
-			}
+			closeSupervisor(supervisor)
+			expectRecorded(t, inferenceRecord(strategy.ChatCompletionsPath, "0"), slotRecord("save", 0, "a", "session"))
 		})
 	}
 }
@@ -277,9 +287,6 @@ func TestHandlePassesBodyValuesThroughUnchanged(t *testing.T) {
 }
 
 func TestHandleUsesTrimmedSessionForSlot(t *testing.T) {
-	cfg := newFakeLlamaConfig(t, 0, "a")
-	supervisor := newTestSupervisor(t, cfg)
-
 	tests := []struct {
 		name    string
 		headers http.Header
@@ -292,6 +299,8 @@ func TestHandleUsesTrimmedSessionForSlot(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			cfg := newFakeLlamaConfig(t, 0, "a")
+			supervisor := newTestSupervisor(t, cfg)
 			req := &strategy.Request{Body: []byte(`{"model":"a"}`), Headers: tt.headers}
 
 			recorder := httptest.NewRecorder()
@@ -300,9 +309,8 @@ func TestHandleUsesTrimmedSessionForSlot(t *testing.T) {
 			if recorder.Code != http.StatusOK {
 				t.Fatalf("status %d, want %d: %s", recorder.Code, http.StatusOK, recorder.Body)
 			}
-			if got := currentSlots(supervisor).slots[0].session; got != tt.want {
-				t.Errorf("slot session %q, want %q", got, tt.want)
-			}
+			closeSupervisor(supervisor)
+			expectRecorded(t, inferenceRecord(strategy.ChatCompletionsPath, "0"), slotRecord("save", 0, "a", tt.want))
 		})
 	}
 }
@@ -311,6 +319,7 @@ func TestHandleForwardsToEndpointPath(t *testing.T) {
 	tests := []struct {
 		name         string
 		newStrategy  func(cfg *config.Config, supervisor *lane.Supervisor) *Strategy
+		wantPath     string
 		wantResponse string
 	}{
 		{
@@ -318,6 +327,7 @@ func TestHandleForwardsToEndpointPath(t *testing.T) {
 			newStrategy: func(cfg *config.Config, supervisor *lane.Supervisor) *Strategy {
 				return NewStrategy(cfg, testLogger, supervisor, "a")
 			},
+			wantPath:     strategy.ChatCompletionsPath,
 			wantResponse: fakeChatCompletionResponse,
 		},
 		{
@@ -325,6 +335,7 @@ func TestHandleForwardsToEndpointPath(t *testing.T) {
 			newStrategy: func(cfg *config.Config, supervisor *lane.Supervisor) *Strategy {
 				return NewMessagesStrategy(cfg, testLogger, supervisor, "a")
 			},
+			wantPath:     strategy.MessagesPath,
 			wantResponse: fakeMessagesResponse,
 		},
 	}
@@ -347,9 +358,8 @@ func TestHandleForwardsToEndpointPath(t *testing.T) {
 			if got := recorder.Body.String(); got != tt.wantResponse {
 				t.Errorf("response %s, want %s", got, tt.wantResponse)
 			}
-			if got := currentSlots(supervisor).slots[0].session; got != "cc" {
-				t.Errorf("slot session %q, want %q", got, "cc")
-			}
+			closeSupervisor(supervisor)
+			expectRecorded(t, inferenceRecord(tt.wantPath, "0"), slotRecord("save", 0, "a", "cc"))
 		})
 	}
 }

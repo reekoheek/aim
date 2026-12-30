@@ -17,6 +17,7 @@ import (
 	"github.com/reekoheek/aim/internal/logger"
 	"github.com/reekoheek/aim/pkg/config"
 	"github.com/reekoheek/aim/pkg/lane"
+	"github.com/reekoheek/aim/pkg/middleware/llamaslotcache"
 	"github.com/reekoheek/aim/pkg/router/chatcompletion"
 	"github.com/reekoheek/aim/pkg/router/images"
 	"github.com/reekoheek/aim/pkg/router/messages"
@@ -118,7 +119,7 @@ func serve(cfgFile string) error {
 			logger.Seconds("expiration", serverCfg.SlotExpiration),
 			slog.Int("max_files", serverCfg.SlotMaxFiles),
 		)
-		go llamaserver.PruneSlots(slotPruneCtx, serverCfg, l)
+		go llamaslotcache.Prune(slotPruneCtx, llamaserver.SlotCacheSettings(serverCfg), l)
 	}
 
 	sigCh := make(chan os.Signal, 1)

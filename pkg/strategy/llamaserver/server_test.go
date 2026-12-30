@@ -3,12 +3,16 @@ package llamaserver
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,9 +24,13 @@ import (
 	"github.com/reekoheek/aim/pkg/config"
 	"github.com/reekoheek/aim/pkg/lane"
 	"github.com/reekoheek/aim/pkg/strategy"
+	"github.com/reekoheek/aim/pkg/strategy/forwarder"
 )
 
-const fakeSupervisorCloseTimeout = 10 * time.Second
+const (
+	fakeSupervisorCloseTimeout = 10 * time.Second
+	noSlot                     = "none"
+)
 
 var testLogger = logger.New("ERROR")
 
@@ -39,6 +47,7 @@ func freePort(t *testing.T) int {
 func newFakeLlamaConfig(t *testing.T, idleTimeoutSeconds int, models ...string) *config.Config {
 	t.Helper()
 	t.Setenv(fakeLlamaServerEnv, fakeLlamaServerModeServe)
+	t.Setenv(fakeLlamaServerLogEnv, filepath.Join(t.TempDir(), "received.log"))
 	cfg := &config.Config{
 		Models: map[string]config.ModelEntry{},
 		Server: config.ServerConfig{
@@ -95,12 +104,42 @@ func serverOnLane(supervisor *lane.Supervisor, laneName string) *Server {
 	return srv
 }
 
-func currentSlots(supervisor *lane.Supervisor) *slotCache {
-	srv := currentServer(supervisor)
-	if srv == nil {
+func recordedByFake(t *testing.T) []string {
+	t.Helper()
+	data, err := os.ReadFile(os.Getenv(fakeLlamaServerLogEnv))
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	return srv.cachedSlots()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Split(strings.TrimSpace(string(data)), "\n")
+}
+
+func expectRecorded(t *testing.T, want ...string) {
+	t.Helper()
+	if got := recordedByFake(t); !slices.Equal(got, want) {
+		t.Errorf("llama server received %q, want %q", got, want)
+	}
+}
+
+func closeSupervisor(supervisor *lane.Supervisor) {
+	ctx, cancel := context.WithTimeout(context.Background(), fakeSupervisorCloseTimeout)
+	defer cancel()
+	supervisor.Close(ctx)
+}
+
+func inferenceRecord(path string, slotID string) string {
+	return path + " id_slot=" + slotID
+}
+
+func slotRecord(action string, slotID int, selector string, session string) string {
+	return fmt.Sprintf("%s %d %s", action, slotID, slotFile(selector, session))
+}
+
+func slotFile(selector string, session string) string {
+	sum := sha256.Sum256([]byte(selector + "\x00" + session))
+	return hex.EncodeToString(sum[:])[:16] + ".bin"
 }
 
 func receiveWithin[T any](t *testing.T, ch <-chan T, timeout time.Duration, what string) T {
@@ -181,7 +220,7 @@ func TestServerArgs(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := NewServer("m", tt.entry, config.ServerConfig{}, nil).args()
+			got := NewServer("m", tt.entry, nil, nil, nil).args()
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("got %q, want %q", got, tt.want)
 			}
@@ -190,8 +229,16 @@ func TestServerArgs(t *testing.T) {
 }
 
 func TestServerArgsCannotBeConfiguredAsFlags(t *testing.T) {
-	entry := withSlotSavePath(&config.LlamaCppEntry{Port: 12345, Slots: 1, Ctx: 4096}, "/slots")
-	for _, arg := range NewServer("m", entry, config.ServerConfig{}, nil).args() {
+	entry := &config.LlamaCppEntry{Port: 12345, Slots: 1, Ctx: 4096}
+	srv, err := prepareServer("m", entry, config.ServerConfig{SaveSlotPath: t.TempDir()}, testLogger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := srv.args()
+	if !slices.Contains(args, slotSavePathFlag) {
+		t.Fatalf("args %q miss %s", args, slotSavePathFlag)
+	}
+	for _, arg := range args {
 		if !strings.HasPrefix(arg, "-") {
 			continue
 		}
@@ -210,17 +257,17 @@ func TestServerArgsCannotBeConfiguredAsFlags(t *testing.T) {
 
 func TestPrepareServerSetsUpSlotsFromSlotCount(t *testing.T) {
 	tests := []struct {
-		name           string
-		slots          int
-		saveSlotPath   bool
-		wantParallel   string
-		wantSavePath   bool
-		wantCacheSlots int
+		name         string
+		slots        int
+		saveSlotPath bool
+		wantParallel string
+		wantSavePath bool
+		wantSlotIDs  []string
 	}{
-		{name: "one slot", slots: 1, saveSlotPath: true, wantParallel: "1", wantSavePath: true, wantCacheSlots: 1},
-		{name: "several slots", slots: 3, saveSlotPath: true, wantParallel: "3", wantSavePath: true, wantCacheSlots: 3},
-		{name: "zero slots turn the slot cache off", slots: 0, saveSlotPath: true, wantParallel: "1", wantSavePath: false, wantCacheSlots: 0},
-		{name: "slots without a slot save path stay parallel", slots: 2, saveSlotPath: false, wantParallel: "2", wantSavePath: false, wantCacheSlots: 0},
+		{name: "one slot", slots: 1, saveSlotPath: true, wantParallel: "1", wantSavePath: true, wantSlotIDs: []string{"0", "0", "0", "0"}},
+		{name: "several slots", slots: 3, saveSlotPath: true, wantParallel: "3", wantSavePath: true, wantSlotIDs: []string{"0", "1", "2", "0"}},
+		{name: "zero slots turn the slot cache off", slots: 0, saveSlotPath: true, wantParallel: "1", wantSavePath: false, wantSlotIDs: []string{noSlot, noSlot, noSlot, noSlot}},
+		{name: "slots without a slot save path stay parallel", slots: 2, saveSlotPath: false, wantParallel: "2", wantSavePath: false, wantSlotIDs: []string{noSlot, noSlot, noSlot, noSlot}},
 	}
 
 	for _, tt := range tests {
@@ -249,14 +296,29 @@ func TestPrepareServerSetsUpSlotsFromSlotCount(t *testing.T) {
 			if got := slices.Contains(args, slotSavePathFlag); got != tt.wantSavePath {
 				t.Errorf("passes %s %v, want %v", slotSavePathFlag, got, tt.wantSavePath)
 			}
-			cacheSlots := 0
-			if slots := srv.cachedSlots(); slots != nil {
-				cacheSlots = len(slots.slots)
+
+			var want []string
+			for i, slotID := range tt.wantSlotIDs {
+				sendChat(t, srv, fmt.Sprintf("session-%d", i))
+				want = append(want, inferenceRecord(strategy.ChatCompletionsPath, slotID))
 			}
-			if cacheSlots != tt.wantCacheSlots {
-				t.Errorf("slot cache with %d slots, want %d", cacheSlots, tt.wantCacheSlots)
+			got := slices.DeleteFunc(recordedByFake(t), func(record string) bool {
+				return !strings.HasPrefix(record, strategy.ChatCompletionsPath)
+			})
+			if !slices.Equal(got, want) {
+				t.Errorf("chat requests %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+func sendChat(t *testing.T, srv *Server, session string) {
+	t.Helper()
+	req := &strategy.Request{Body: []byte(`{"model":"a"}`), Headers: http.Header{"X-Session-Affinity": {session}}}
+	recorder := httptest.NewRecorder()
+	srv.upstream(strategy.ChatCompletionsPath, forwarder.New(client, testLogger)).Handle(context.Background(), recorder, req)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status %d, want %d: %s", recorder.Code, http.StatusOK, recorder.Body)
 	}
 }
 
@@ -274,6 +336,28 @@ func TestPrepareServerRejectsUnusableSlotSavePath(t *testing.T) {
 	}
 }
 
+func TestRunServerKeepsRunningModelWhenMiddlewareFails(t *testing.T) {
+	cfg := newFakeLlamaConfig(t, 0, "a", "b")
+	supervisor := newTestSupervisor(t, cfg)
+	running, err := runServer(context.Background(), supervisor, cfg, testLogger, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	running.Release()
+	blocker := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blocker, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Server.SaveSlotPath = filepath.Join(blocker, "slots")
+
+	if _, err := runServer(context.Background(), supervisor, cfg, testLogger, "b"); !errors.Is(err, lane.ErrStartFailed) {
+		t.Errorf("error %v, want %v", err, lane.ErrStartFailed)
+	}
+	if running.Process.Exited() {
+		t.Error("running model stopped although the next one could not be prepared")
+	}
+}
+
 func TestStopSavesUnsavedSlots(t *testing.T) {
 	cfg := newFakeLlamaConfig(t, 0, "a")
 	srv, err := prepareServer("a", cfg.Models["a"].LlamaCpp, cfg.DefaultServer(), testLogger)
@@ -283,19 +367,15 @@ func TestStopSavesUnsavedSlots(t *testing.T) {
 	if err := srv.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	slots := srv.cachedSlots()
-	_, release, err := slots.acquire(context.Background(), "session")
-	if err != nil {
-		t.Fatal(err)
-	}
-	release()
+	sendChat(t, srv, "session")
 
 	srv.Stop(context.Background())
 
 	if !srv.Exited() {
 		t.Error("server still running after Stop")
 	}
-	if _, err := os.Stat(filepath.Join(slots.dir, slots.file("session"))); err != nil {
+	expectRecorded(t, inferenceRecord(strategy.ChatCompletionsPath, "0"), slotRecord("save", 0, "a", "session"))
+	if _, err := os.Stat(filepath.Join(cfg.Server.SaveSlotPath, slotFile("a", "session"))); err != nil {
 		t.Errorf("slot not saved on stop: %v", err)
 	}
 }
@@ -350,7 +430,7 @@ func TestStartAbortsWhenContextCanceled(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv(fakeLlamaServerEnv, tt.mode)
-			srv := NewServer("m", &config.LlamaCppEntry{Bin: os.Args[0], Port: freePort(t)}, config.ServerConfig{}, testLogger)
+			srv := NewServer("m", &config.LlamaCppEntry{Bin: os.Args[0], Port: freePort(t)}, nil, nil, testLogger)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 
@@ -371,6 +451,8 @@ func TestStartAbortsWhenContextCanceled(t *testing.T) {
 
 const (
 	fakeLlamaServerEnv            = "AIM_FAKE_LLAMA_SERVER"
+	fakeLlamaServerLogEnv         = "AIM_FAKE_LLAMA_SERVER_LOG"
+	slotSavePathFlag              = "--slot-save-path"
 	fakeLlamaServerModeServe      = "serve"
 	fakeLlamaServerModeHang       = "hang"
 	fakeLlamaServerOrphanInterval = 100 * time.Millisecond
@@ -400,7 +482,7 @@ func exitWhenOrphaned(parent int) {
 }
 
 func runFakeLlamaServer(args []string) {
-	slotDir := argValue(args, "--slot-save-path")
+	slotDir := argValue(args, slotSavePathFlag)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {})
 	mux.HandleFunc("POST "+strategy.ChatCompletionsPath, fakeInference(fakeChatCompletionResponse))
@@ -412,7 +494,9 @@ func runFakeLlamaServer(args []string) {
 			Filename string `json:"filename"`
 		}
 		json.NewDecoder(r.Body).Decode(&body)
-		if r.URL.Query().Get("action") == "save" {
+		action := r.URL.Query().Get("action")
+		recordReceived(fmt.Sprintf("%s %s %s", action, r.PathValue("id"), body.Filename))
+		if action == "save" {
 			os.WriteFile(filepath.Join(slotDir, body.Filename), []byte("kv"), 0o644)
 		}
 		fmt.Fprint(w, `{"n_saved": 1, "n_restored": 1}`)
@@ -420,15 +504,26 @@ func runFakeLlamaServer(args []string) {
 	http.ListenAndServe(net.JoinHostPort(argValue(args, "--host"), argValue(args, "--port")), mux)
 }
 
+func recordReceived(record string) {
+	log, err := os.OpenFile(os.Getenv(fakeLlamaServerLogEnv), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return
+	}
+	defer log.Close()
+	fmt.Fprintln(log, record)
+}
+
 func fakeInference(response string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		received, _ := io.ReadAll(r.Body)
 		var body struct {
-			FakeDelay  string `json:"fake_delay"`
-			FakeStatus int    `json:"fake_status"`
-			FakeEcho   bool   `json:"fake_echo"`
+			FakeDelay  string          `json:"fake_delay"`
+			FakeStatus int             `json:"fake_status"`
+			FakeEcho   bool            `json:"fake_echo"`
+			IDSlot     json.RawMessage `json:"id_slot"`
 		}
 		json.Unmarshal(received, &body)
+		recordReceived(inferenceRecord(r.URL.Path, cmp.Or(string(body.IDSlot), noSlot)))
 		delay, _ := time.ParseDuration(body.FakeDelay)
 		time.Sleep(delay)
 		w.Header().Set("Content-Type", "application/json")

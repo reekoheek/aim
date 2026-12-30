@@ -33,6 +33,12 @@ type Strategy interface {
 	Handle(ctx context.Context, w http.ResponseWriter, req *Request)
 }
 
+type Func func(ctx context.Context, w http.ResponseWriter, req *Request)
+
+func (f Func) Handle(ctx context.Context, w http.ResponseWriter, req *Request) {
+	f(ctx, w, req)
+}
+
 type Request struct {
 	Stream      bool
 	Body        []byte

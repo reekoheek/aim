@@ -1,4 +1,4 @@
-package llamaserver
+package llamaslotcache
 
 import (
 	"bytes"
@@ -11,7 +11,6 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
-	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -21,11 +20,9 @@ import (
 	"time"
 
 	"github.com/reekoheek/aim/internal/logger"
-	"github.com/reekoheek/aim/pkg/config"
 )
 
 const (
-	slotSavePathFlag      = "--slot-save-path"
 	slotFileExtension     = ".bin"
 	slotDigestSeparator   = "\x00"
 	slotDigestLength      = 16
@@ -78,17 +75,17 @@ type slotCache struct {
 	closing    bool
 }
 
-func newSlotCache(dir string, selector string, baseURL string, slotCount int, server config.ServerConfig, l *logger.Logger, done <-chan struct{}) *slotCache {
+func newSlotCache(selector string, baseURL string, slotCount int, settings Settings, l *logger.Logger, done <-chan struct{}) *slotCache {
 	slots := make([]*cacheSlot, slotCount)
 	for id := range slots {
 		slots[id] = &cacheSlot{id: id}
 	}
 	return &slotCache{
-		dir:        dir,
+		dir:        settings.Dir,
 		selector:   selector,
 		baseURL:    baseURL,
-		expiration: server.SlotExpiration,
-		maxFiles:   server.SlotMaxFiles,
+		expiration: settings.Expiration,
+		maxFiles:   settings.MaxFiles,
 		logger:     l,
 		done:       done,
 		drained:    make(chan struct{}),
@@ -105,14 +102,6 @@ func prepareSlotDir(path string) (string, error) {
 		return "", fmt.Errorf("slot save path %q: %w", path, err)
 	}
 	return dir, nil
-}
-
-func withSlotSavePath(entry *config.LlamaCppEntry, dir string) *config.LlamaCppEntry {
-	withSlots := *entry
-	withSlots.Flags = make(map[string]any, len(entry.Flags)+1)
-	maps.Copy(withSlots.Flags, entry.Flags)
-	withSlots.Flags[slotSavePathFlag] = dir
-	return &withSlots
 }
 
 func (c *slotCache) acquire(ctx context.Context, sessionID string) (slotID int, release func(), err error) {
@@ -411,16 +400,16 @@ type slotFileInfo struct {
 	modified time.Time
 }
 
-func PruneSlots(ctx context.Context, server config.ServerConfig, l *logger.Logger) {
+func Prune(ctx context.Context, settings Settings, l *logger.Logger) {
 	interval := maxSlotSweepInterval
-	if server.SlotExpiration > 0 {
-		interval = min(server.SlotExpiration, maxSlotSweepInterval)
+	if settings.Expiration > 0 {
+		interval = min(settings.Expiration, maxSlotSweepInterval)
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
-		pruned, err := pruneSlots(server.SaveSlotPath, server.SlotExpiration, server.SlotMaxFiles, time.Now())
-		logPrunedSlots(l, server.SaveSlotPath, pruned, err)
+		pruned, err := pruneSlots(settings.Dir, settings.Expiration, settings.MaxFiles, time.Now())
+		logPrunedSlots(l, settings.Dir, pruned, err)
 		select {
 		case <-ctx.Done():
 			return

@@ -2,7 +2,6 @@ package llamaserver
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -43,8 +42,7 @@ func newStrategy(cfg *config.Config, l *logger.Logger, supervisor *lane.Supervis
 }
 
 func (s *Strategy) Handle(ctx context.Context, w http.ResponseWriter, req *strategy.Request) {
-	fields, err := req.BodyFields()
-	if err != nil {
+	if _, err := req.BodyFields(); err != nil {
 		s.logger.LogError("invalid request body", err, slog.String("selector", s.selector))
 		req.WriteError(w, http.StatusBadRequest, strategy.ErrorTypeInvalidRequest, err.Error())
 		return
@@ -58,25 +56,7 @@ func (s *Strategy) Handle(ctx context.Context, w http.ResponseWriter, req *strat
 	}
 
 	defer lease.Release()
-	srv := lease.Process
-
-	if slots := srv.cachedSlots(); slots != nil {
-		session := req.SessionID()
-		slotID, release, err := slots.acquire(ctx, session)
-		if err != nil {
-			s.logger.LogError("failed to acquire slot", err, slog.String("session", session))
-			req.WriteError(w, http.StatusServiceUnavailable, strategy.ErrorTypeServer, err.Error())
-			return
-		}
-		defer release()
-
-		pinSlot(fields, slotID)
-		body, _ := json.Marshal(fields)
-		req.Body = body
-	}
-
-	targetURL := srv.URL() + s.path
-	s.forwarder.Forward(ctx, w, req, targetURL, nil)
+	lease.Process.upstream(s.path, s.forwarder).Handle(ctx, w, req)
 }
 
 func runErrorStatus(err error) int {

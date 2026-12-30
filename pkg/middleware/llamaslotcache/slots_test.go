@@ -1,4 +1,4 @@
-package llamaserver
+package llamaslotcache
 
 import (
 	"context"
@@ -17,8 +17,31 @@ import (
 	"time"
 
 	"github.com/reekoheek/aim/internal/logger"
-	"github.com/reekoheek/aim/pkg/config"
 )
+
+func receiveWithin[T any](t *testing.T, ch <-chan T, timeout time.Duration, what string) T {
+	t.Helper()
+	select {
+	case value := <-ch:
+		return value
+	case <-time.After(timeout):
+		t.Fatalf("%s did not finish within %v", what, timeout)
+		var zero T
+		return zero
+	}
+}
+
+func waitUntil(t *testing.T, timeout time.Duration, what string, condition func() bool) {
+	t.Helper()
+	deadline := time.After(timeout)
+	for !condition() {
+		select {
+		case <-deadline:
+			t.Fatalf("%s did not happen within %v", what, timeout)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
 
 func createAgedFile(t *testing.T, path string, age time.Duration, now time.Time) {
 	t.Helper()
@@ -208,19 +231,19 @@ func TestPruneSlotsLoop(t *testing.T) {
 	tests := []struct {
 		name          string
 		files         map[string]time.Duration
-		server        config.ServerConfig
+		settings      Settings
 		wantRemaining []string
 	}{
 		{
 			name:          "prunes on start and stops when canceled",
 			files:         map[string]time.Duration{"old.bin": 2 * time.Hour, "a.bin": time.Minute, "b.bin": 2 * time.Minute},
-			server:        config.ServerConfig{SlotExpiration: time.Hour, SlotMaxFiles: 1},
+			settings:      Settings{Expiration: time.Hour, MaxFiles: 1},
 			wantRemaining: []string{"a.bin"},
 		},
 		{
 			name:          "zero expiration does not stop the loop from running",
 			files:         map[string]time.Duration{"a.bin": time.Minute, "b.bin": 2 * time.Minute},
-			server:        config.ServerConfig{SlotMaxFiles: 1},
+			settings:      Settings{MaxFiles: 1},
 			wantRemaining: []string{"a.bin"},
 		},
 	}
@@ -232,14 +255,14 @@ func TestPruneSlotsLoop(t *testing.T) {
 			for name, age := range tt.files {
 				createAgedFile(t, filepath.Join(dir, name), age, now)
 			}
-			server := tt.server
-			server.SaveSlotPath = dir
+			settings := tt.settings
+			settings.Dir = dir
 
 			ctx, cancel := context.WithCancel(context.Background())
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				PruneSlots(ctx, server, logger.New("ERROR"))
+				Prune(ctx, settings, logger.New("ERROR"))
 			}()
 
 			deadline := time.Now().Add(2 * time.Second)
@@ -251,7 +274,7 @@ func TestPruneSlotsLoop(t *testing.T) {
 			select {
 			case <-done:
 			case <-time.After(2 * time.Second):
-				t.Fatal("PruneSlots did not stop after cancel")
+				t.Fatal("Prune did not stop after cancel")
 			}
 			if remaining := remainingNames(t, dir); !slices.Equal(remaining, tt.wantRemaining) {
 				t.Errorf("remaining %q, want %q", remaining, tt.wantRemaining)
@@ -325,8 +348,8 @@ func newTestSlotCache(t *testing.T, slotCount int, existing []string, failRestor
 	httpServer := httptest.NewServer(fake)
 	t.Cleanup(httpServer.Close)
 
-	server := config.ServerConfig{SlotExpiration: time.Hour, SlotMaxFiles: maxFiles}
-	cache := newSlotCache(dir, "m", httpServer.URL, slotCount, server, logger.New("ERROR"), done)
+	settings := Settings{Dir: dir, Expiration: time.Hour, MaxFiles: maxFiles}
+	cache := newSlotCache("m", httpServer.URL, slotCount, settings, logger.New("ERROR"), done)
 	for _, session := range existing {
 		if err := os.WriteFile(filepath.Join(dir, cache.file(session)), []byte("kv"), 0o644); err != nil {
 			t.Fatal(err)
@@ -399,18 +422,6 @@ func waitingRequests(cache *slotCache) int {
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
 	return len(cache.waiters)
-}
-
-func busySlots(cache *slotCache) int {
-	cache.mu.Lock()
-	defer cache.mu.Unlock()
-	busy := 0
-	for _, slot := range cache.slots {
-		if slot.busy {
-			busy++
-		}
-	}
-	return busy
 }
 
 func expectedActions(cache *slotCache, actions []string) []string {
@@ -964,49 +975,6 @@ func TestPrepareSlotDir(t *testing.T) {
 			}
 			if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 				t.Errorf("%q is not a directory: %v", dir, err)
-			}
-		})
-	}
-}
-
-func TestWithSlotSavePath(t *testing.T) {
-	tests := []struct {
-		name  string
-		flags map[string]any
-		want  map[string]any
-	}{
-		{
-			name:  "entry without flags",
-			flags: nil,
-			want:  map[string]any{slotSavePathFlag: "/slots"},
-		},
-		{
-			name:  "model flags are kept",
-			flags: map[string]any{"-ngl": 999},
-			want:  map[string]any{"-ngl": 999, slotSavePathFlag: "/slots"},
-		},
-		{
-			name:  "configured slot save path is replaced",
-			flags: map[string]any{slotSavePathFlag: "/elsewhere"},
-			want:  map[string]any{slotSavePathFlag: "/slots"},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			entry := &config.LlamaCppEntry{Port: 12345, Flags: tt.flags}
-			original := maps.Clone(tt.flags)
-
-			got := withSlotSavePath(entry, "/slots")
-
-			if !maps.Equal(got.Flags, tt.want) {
-				t.Errorf("flags %v, want %v", got.Flags, tt.want)
-			}
-			if got.Port != entry.Port {
-				t.Errorf("port %d, want %d", got.Port, entry.Port)
-			}
-			if !maps.Equal(entry.Flags, original) {
-				t.Errorf("config flags changed to %v, want %v", entry.Flags, original)
 			}
 		})
 	}

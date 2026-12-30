@@ -85,11 +85,8 @@ func TestSystemOneHandlePassesBodyThroughWithoutSlot(t *testing.T) {
 			if got := recorder.Body.String(); got != body {
 				t.Errorf("upstream body %s, want %s", got, body)
 			}
-			for _, slot := range currentSlots(supervisor).slots {
-				if slot.session != "" || slot.busy || slot.unsaved {
-					t.Errorf("slot %d session %q busy %v unsaved %v, want untouched", slot.id, slot.session, slot.busy, slot.unsaved)
-				}
-			}
+			closeSupervisor(supervisor)
+			expectRecorded(t, inferenceRecord(strategy.SystemOnePath, noSlot))
 		})
 	}
 }
@@ -231,11 +228,8 @@ func TestCountTokensHandleForwardsWithoutSlot(t *testing.T) {
 			if got := recorder.Body.String(); got != fakeCountTokensResponse {
 				t.Errorf("response %s, want %s", got, fakeCountTokensResponse)
 			}
-			for _, slot := range currentSlots(supervisor).slots {
-				if slot.session != "" || slot.busy || slot.unsaved {
-					t.Errorf("slot %d session %q busy %v unsaved %v, want untouched", slot.id, slot.session, slot.busy, slot.unsaved)
-				}
-			}
+			closeSupervisor(supervisor)
+			expectRecorded(t, inferenceRecord(strategy.CountTokensPath, noSlot))
 		})
 	}
 }

@@ -50,6 +50,5 @@ func (s *SlotlessStrategy) Handle(ctx context.Context, w http.ResponseWriter, re
 
 	defer lease.Release()
 
-	targetURL := lease.Process.URL() + s.path
-	s.forwarder.Forward(ctx, w, req, targetURL, nil)
+	lease.Process.upstream(s.path, s.forwarder).Handle(ctx, w, req)
 }
