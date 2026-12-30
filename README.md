@@ -1,6 +1,6 @@
 # aim
 
-AI Management Server — lightweight LLM proxy with multi-model support. Forwards requests to OpenAI- and Anthropic-compatible APIs, to llama.cpp's llama-server and to stable-diffusion.cpp's sd-server.
+AI Management Server — lightweight LLM proxy with multi-model support. Forwards requests to OpenAI- and Anthropic-compatible APIs, and runs local servers such as llama.cpp's llama-server, stable-diffusion.cpp's sd-server or loom on demand.
 
 ## Quick Start
 
@@ -21,136 +21,177 @@ The `aim-server` binary is now `aim`, and the server is started by the `serve` s
 
 ## Configuration
 
-Create `.aim.yaml` in your working directory:
+Create `.aim.yaml` in your working directory. A provider says where models run, a model says what to run or which upstream model to ask for:
 
 ```yaml
+aim:                                   # optional, the values below except cors_origins are the defaults
+  host: 0.0.0.0
+  port: 8080
+  idle_timeout: 300                    # seconds of inactivity before a local server is stopped, 0 = never
+  cors_origins:                        # browser origins allowed to call aim (default: none, CORS off)
+    - http://localhost:3000
+
+middlewares:
+  llama-slot-cache:                    # optional, the values below except path are the defaults
+    path: /var/cache/aim/slots         # default: <user cache dir>/aim/slots
+    expiration: 1h                     # 0 = never expire
+    max_files: 3                       # 0 = no limit
+
+templates:                             # optional, argument lists shared by local models
+  llama: [
+    --host, "{host}", --port, "{port}",
+    --offline, --no-ui, --no-cors-credentials,
+    --cors-origins, localhost, --log-colors, off,
+    -ngl, 999, -fa, on]
+  spec-mtp: [--spec-type, draft-mtp, --spec-draft-n-max, 3]
+
+providers:
+  local-big:                           # one running server at a time
+    type: local
+  local-small:                         # runs side by side with local-big
+    type: local
+    idle_timeout: 0                    # overrides aim.idle_timeout
+  openai:
+    type: openai
+    api_key: sk-your-key
+  anthropic:
+    type: anthropic
+    api_key: sk-ant-your-key
+  google:
+    type: google
+    api_key: your-gemini-key
+  banyu-minipc:                        # another aim or llama-server
+    type: llama.cpp
+    base_url: http://banyu-minipc:8080/v1
+
 models:
-  banyu-minipc/qwen3.6-35b:
-    type: chat-completion
-    provider: banyu-minipc
-    model: qwen3.6-35b
+  qwen3.6-35b:
+    type: [chat-completion, anthropic]
+    provider: local-big
+    bin: llama-server
+    middlewares: [llama-slot-cache]
+    template: [llama, spec-mtp]
+    args: [
+      -hf, byteshape/Qwen3.6-35B-A3B-MTP-GGUF,
+      -hff, Qwen3.6-35B-A3B-IQ4_XS-4.19bpw.gguf,
+      -np, 2, -c, 256000,              # 2 slots of 128000 tokens each
+      --temp, 0.6, --top-k, 20]
   openai/gpt-4:
     type: chat-completion
     provider: openai
     model: gpt-4
-  banyu-minipc/julia-1:
-    type: systemone
-    provider: banyu-minipc
-    model: julia-1
   anthropic/claude-sonnet:
     type: anthropic
     provider: anthropic
     model: claude-sonnet-5-5
-
-providers:
-  banyu-minipc:
-    base_url: http://banyu-minipc:8080
-    api_key: sk-xxx
-  openai:
-    base_url: https://api.openai.com
-    api_key: sk-your-key
-  anthropic:
-    base_url: https://api.anthropic.com
-    api_key: sk-ant-your-key
-
-server:
-  host: 0.0.0.0
-  port: 8080
-  save_slot_path: /var/cache/aim/slots # optional, default: <user cache dir>/aim/slots
-  slot_expiration: 1h                  # optional, default: 1h
-  slot_max_files: 3                    # optional, default: 3
-  idle_timeout: 300                    # optional, seconds of inactivity before aim stops a lane's llama-server (default 300 = 5m, 0 = never)
-  cors_origins:                        # optional, browser origins allowed to call aim (default: none, CORS off)
-    - http://localhost:3000
+  banyu-minipc/julia-1:
+    type: systemone
+    provider: banyu-minipc
+    model: julia-1
 ```
+
+A config that does not match this format (an unknown field, a missing provider or template, a negative number, …) stops aim at startup with an error.
+
+### Models
+
+`type` is one value or a list, and decides which endpoints serve the model:
+
+| `type` | Endpoints |
+|--------|-----------|
+| `chat-completion` | `/v1/chat/completions` |
+| `anthropic` | `/v1/messages`, `/v1/messages/count_tokens` |
+| `systemone` | `/v1/systemone` |
+| `image` | `/v1/images/generations`, `/v1/images/edits` |
+
+`model` is the name sent upstream. Without it the request body is passed on unchanged, so the upstream sees the name the client asked for. The `multipart/form-data` body of `/v1/images/edits` is never changed.
+
+### Providers
+
+| `type` | Model types | Default `base_url` |
+|--------|-------------|--------------------|
+| `local` | all | none, aim runs the server itself |
+| `openai` | `chat-completion` | `https://api.openai.com/v1` |
+| `google` | `chat-completion` | `https://generativelanguage.googleapis.com/v1beta/openai` |
+| `anthropic` | `anthropic` | `https://api.anthropic.com/v1` |
+| `llama.cpp` | `chat-completion`, `anthropic`, `systemone` | none, must be set |
+
+- **`base_url` includes the API version**, such as `/v1`, and has no trailing slash. aim adds `/chat/completions`, `/messages`, `/messages/count_tokens` or `/systemone` to it.
+- `api_key` is sent as `X-Api-Key` for messages and as `Authorization: Bearer` for the rest; without `api_key` neither header is sent. The client's own `Authorization` and `X-Api-Key` never reach an external provider.
+- The query string and all other headers are passed upstream as-is, and so are the upstream's response headers.
+
+### CORS
 
 `cors_origins` turns on CORS for browser clients. Each entry is an exact origin (`scheme://host[:port]`, no path or trailing slash) or `*` for any origin; anything else stops aim at startup. A request from a listed origin gets `Access-Control-Allow-Origin`, and its `OPTIONS` preflight is answered by aim (methods `POST, OPTIONS`, the requested headers allowed, cached for 10 minutes). Credentials are never allowed. Without `cors_origins` (or with an empty list) aim sends no CORS headers and preflights get `405`, so browsers on other origins are blocked. `Access-Control-*` headers from upstreams (including llama-server) are never passed through.
 
-Each llama-server model runs with `slots` KV cache slots (see below). A session (the `X-Session-Affinity` header, else Claude Code's `X-Claude-Code-Session-Id`; requests with neither share one session; a request that also carries Claude Code's `X-Claude-Code-Agent-Id` is a session of its own, so each subagent gets its own slot) keeps its slot while it is in use. A session that has no slot takes an empty one, or else the least recently used free slot: that slot's session is saved as a `.bin` file under `save_slot_path`, and the incoming session is restored from its file. Every unsaved slot is also saved when llama-server stops. Requests wait while every slot is busy; a request whose session already holds a busy slot waits for that slot and is served before other waiting requests. A file counts as used when it is saved or when its session is requested again:
+### Local models
 
-- files unused for longer than `slot_expiration` (a Go duration such as `1h`, `90m`) are deleted
-- only the `slot_max_files` most recently used files are kept; older ones are deleted right after a session switch
+A model on a `local` provider is a server that aim starts on demand. A provider runs one server at a time: a request for another model on the same provider waits for the requests in flight, stops the running server and starts its own. Models on different `local` providers run side by side.
 
-Both limits are also applied on startup and then periodically (every `slot_expiration`, at most hourly).
+| Field | Default | Description |
+|-------|---------|-------------|
+| `bin` | required | Program to run, looked up in `PATH` |
+| `template` | none | One template name or a list, put before `args` in that order |
+| `args` | none | Arguments, passed exactly as written |
+| `port` | derived from the model name | Port the server listens on, always on `127.0.0.1` |
+| `health_path` | `/health` | Answers 200 once the server is ready |
+| `start_timeout` | 30 | Seconds to wait until the server is ready, 0 = no limit |
+| `middlewares` | none | `llama-slot-cache`, see below |
 
-### Local llama-server models
+- `{host}` and `{port}` in arguments are replaced with the address the server must listen on, and `{port}` has to appear at least once. Quote them when they stand alone (`"{port}"`), because YAML reads a bare `{port}` as a map. Everything else, including `~` and `$HOME`, is passed as-is.
+- aim adds no arguments of its own, apart from those of a middleware. For llama-server you probably want `--offline --no-ui --no-cors-credentials --cors-origins localhost --log-colors off`, as in the `llama` template above.
+- When a server has to stop, aim interrupts it and kills it after 30 seconds.
 
-A `llama-server` model is started on demand in its lane. In its `flags`, every key that starts with `-` is a llama-server flag written exactly as on the command line, and is passed as-is:
+#### llama-server
 
-- `-hf: org/repo` → `-hf org/repo`, `--temp: 0.6` → `--temp 0.6`
-- `true` adds a switch on its own (`--jinja: true` → `--jinja`), `false` leaves it out; `-fa: on` stays `-fa on`
-- flags are passed sorted by name; when a flag appears twice (e.g. `-b` and `--batch-size`), llama-server uses the last one
+`-c` is the context of all slots together: `-np 2 -c 256000` gives every slot 128000 tokens. Without `-c` llama-server picks the size itself.
 
-Keys without a dash are aim settings:
+llama-server also applies the `[*]` section of `~/.config/llama.cpp/config.ini` (or `$XDG_CONFIG_HOME/llama.cpp/config.ini`, `/etc/llama.cpp/config.ini`) to every run, including the ones aim starts.
 
-- `inherit: <template>` starts from a template under `templates`; the model's flags and settings win
-- `port`, `url` — where aim runs and reaches llama-server
+#### llama-slot-cache
 
-Next to `flags`, a model also takes `bin` (default: `llama-server` from `PATH`), `start_timeout` (seconds aim waits for llama-server to answer `/health` after starting it, default 30, `0` = no limit) and `stop_timeout` (seconds aim waits for llama-server to stop before killing it, default 30). `start_timeout` and `lane` are only accepted on `llama-server` and `sd-server` models.
+This middleware keeps llama-server's KV cache per session, in its slots and on disk, so a conversation continues without being computed again after another session or model took its place. It works for chat and messages requests.
 
-`lane: <name>`, also next to `flags`, picks where the model's llama-server runs (default `default`). A lane runs one process at a time (a llama-server or an [sd-server](#local-sd-server-models)): a request for another model on the same lane waits for the requests in flight, stops the running process and starts its own. Models on different lanes run side by side, e.g. a chat model on `lane: gpu` next to a small decision model on `lane: cpu`. Each lane stops its process after `idle_timeout` on its own.
+A session is the `X-Session-Affinity` header, else Claude Code's `X-Claude-Code-Session-Id`; requests with neither share one session, and a request that also carries `X-Claude-Code-Agent-Id` is a session of its own, so each subagent gets its own slot. A session keeps its slot while it is in use. A session that has no slot takes an empty one, or else the least recently used free slot: that slot's session is saved as a `.bin` file under `path`, and the incoming session is restored from its file. Every unsaved slot is also saved before the server stops. Requests wait while every slot is busy; a request whose session already holds a busy slot waits for that slot and is served before other waiting requests.
 
-`slots` and `ctx`, also next to `flags`, size the model's slots:
+- `-np` (or `--parallel`) is required in the arguments and sets the number of slots
+- the middleware sets `--slot-save-path` itself, so writing it is an error. So are `-kvu`, `--kv-unified`, `-no-kvu`, `--no-kv-unified` and `--kv-unified-per-slot`: with a unified KV pool llama-server purges idle slots to make room, which throws away the sessions aim keeps in them
+- files unused for longer than `expiration` are deleted, and only the `max_files` most recently used are kept. A file counts as used when it is saved or when its session is requested again. Both limits apply after a session switch, on startup and then periodically (every `expiration`, at most hourly)
 
-- `slots: N` passes `-np N` and keeps a slot cache of N slots (default 1)
-- `slots: 0` passes `-np 1` and turns the slot cache off: no `--slot-save-path`, nothing saved or restored
-- `ctx: T` is the context of each slot: aim passes `-c T×N`, so every session gets `T` tokens however many slots there are; KV memory grows with `T×N`
-- without `ctx` aim passes no `-c`: llama-server gives every slot the model's training context, shrinking it (to no less than 4096 per slot) when it does not fit while keeping 1 GiB of device memory free; with `-fit: off` in `flags` it splits the training context between the slots instead
+#### sd-server
 
-aim sets `-np`, `-c`, `--host`, `--port`, `--log-colors`, `--slot-save-path`, `--offline`, `--no-ui`, `--cors-origins` and `--no-cors-credentials` itself. Writing any of them in `flags`, or an alias such as `--parallel`, `--ctx-size`, `--ui`, `--webui`, `--no-webui` or `--cors-credentials`, stops aim at startup with an error. So do `--kv-unified-per-slot` (use `ctx`) and `-kvu`/`--kv-unified`/`-no-kvu`/`--no-kv-unified`: with a unified KV pool llama-server purges idle slots to make room, which throws away the sessions aim keeps in them.
-
-```yaml
-templates:
-  default:
-    -ngl: 999
-    -fa: on
-    --jinja: true
-
-models:
-  qwen3.6-35b:
-    type: llama-server
-    bin: /path/to/llama-server   # optional, default: llama-server from PATH
-    stop_timeout: 10             # optional, seconds before kill (default 30)
-    lane: gpu                    # optional, models on the same lane swap (default: default)
-    slots: 2                     # optional, parallel slots (default 1, 0 = no slot cache)
-    ctx: 128000                  # optional, context per slot; aim passes -c 256000
-    flags:
-      inherit: default
-      --spec-type: draft-mtp
-      -hf: byteshape/Qwen3.6-35B-A3B-MTP-GGUF
-      -hff: Qwen3.6-35B-A3B-IQ4_XS-4.19bpw.gguf
-      --temp: 0.6
-      --top-k: 20
-```
-
-llama-server itself also applies the `[*]` section of `~/.config/llama.cpp/config.ini` (or `$XDG_CONFIG_HOME/llama.cpp/config.ini`, `/etc/llama.cpp/config.ini`) to every run, including the ones aim starts.
-
-### Local sd-server models
-
-An `sd-server` model runs [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)'s `sd-server` on demand, the same way as a `llama-server` model: `flags` are passed as-is (sorted, `true` alone, `false` left out), `inherit` picks a template from the same `templates`, and `bin` (default: `sd-server` from `PATH`), `lane`, `start_timeout`, `stop_timeout`, `port` and `url` work as above.
-
-- `flags` must name the model with `-m`, `--model` or `--diffusion-model` (directly or through `inherit`), otherwise aim stops at startup
-- aim sets `--listen-ip` and `--listen-port` itself; writing them (or `-l`) in `flags` stops aim at startup. `slots` and `ctx` are rejected too
-- aim waits for `GET /v1/models` to answer before sending requests; sd-server loads the model before it listens, so large models may need a higher `start_timeout`
-- sd-server shares lanes with llama-server: an image model on the same lane as a chat model swaps with it; put it on its own lane to keep both loaded
+[stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)'s `sd-server` has no `/health`, so point `health_path` at `/v1/models`. It loads the model before it listens, so large models may need a higher `start_timeout`:
 
 ```yaml
 models:
   flux-schnell:
-    type: sd-server
-    lane: gpu
+    type: image
+    provider: local-big
+    bin: sd-server
+    health_path: /v1/models
     start_timeout: 300
-    flags:
-      --diffusion-model: /models/flux1-schnell-q4_k.gguf
-      --vae: /models/ae.safetensors
-      --clip_l: /models/clip_l.safetensors
-      --t5xxl: /models/t5xxl_fp16.safetensors
-      --cfg-scale: 1.0
-      --steps: 4
-      --offload-to-cpu: true
+    args: [
+      --listen-ip, "{host}", --listen-port, "{port}",
+      --diffusion-model, /models/flux1-schnell-q4_k.gguf,
+      --vae, /models/ae.safetensors,
+      --clip_l, /models/clip_l.safetensors,
+      --t5xxl, /models/t5xxl_fp16.safetensors,
+      --cfg-scale, 1.0, --steps, 4, --offload-to-cpu]
 ```
 
-`chat-completion` models are served on `/v1/chat/completions`, `systemone` models on `/v1/systemone` and `anthropic` models on `/v1/messages`; all three forward to the provider's `base_url` with the provider's `api_key` and the entry's `model`. A `llama-server` model is served on every chat endpoint (see below), and an `sd-server` model only on the images endpoints. The query string is passed upstream as-is, and so are the upstream's response headers.
+#### loom
+
+Set `model` to the id loom serves:
+
+```yaml
+models:
+  muse-glimmer-loom:
+    type: chat-completion
+    provider: local-big
+    model: muse-glimmer-1.5
+    bin: loom-serve
+    start_timeout: 120
+    args: [--model=/path/to/glimmer.json, --device=amdgpu, "--listen={host}:{port}"]
+```
 
 ## Usage
 
@@ -159,7 +200,7 @@ models:
 ```bash
 curl -X POST http://localhost:8080/v1/chat/completions \
   -H "Content-Type: application/json" \
-  -d '{"model": "banyu-minipc/qwen3.6-35b", "messages": [{"role": "user", "content": "Hello!"}]}'
+  -d '{"model": "qwen3.6-35b", "messages": [{"role": "user", "content": "Hello!"}]}'
 ```
 
 ### Decision endpoint
@@ -172,19 +213,18 @@ curl -X POST http://localhost:8080/v1/systemone \
   -d '{"model": "julia-1", "state": "Customer: I was charged twice.", "questions": {"route": {"type": "choice", "instructions": "Which team?", "criteria": {"billing": "payments", "shipping": "delivery"}}}}'
 ```
 
-- `model` and a non-empty `questions` object are required; everything else is passed to llama-server as-is. There is no streaming.
-- the model must be `type: systemone` (forwarded to the provider) or `type: llama-server`; a `chat-completion` or `anthropic` model is rejected, and so is a `systemone` model on `/v1/chat/completions`
-- a `llama-server` decision model is a normal `llama-server` entry and takes turns with the chat models on its lane (one llama-server per lane at a time). The slot cache is not used for it: llama-server picks the slots for decision requests itself, so `X-Session-Affinity` is ignored and nothing is saved or restored, and `slots: N` only sets how many questions run in parallel. A `llama-server` model that is not a decision model answers 501.
+- `model` and a non-empty `questions` object are required; everything else is passed to the upstream as-is. There is no streaming.
+- the model needs `type: systemone`. A llama-server model that is not a decision model answers 501.
+- llama-server picks the slots for decision requests itself, so `-np` only sets how many questions run in parallel
 
 ```yaml
 models:
   julia-1:
-    type: llama-server
-    slots: 8
-    ctx: 2048
-    flags:
-      -hf: ggml-org/Julia-1-GGUF:Q8_0
-      -ngl: 999
+    type: systemone
+    provider: local-small
+    bin: llama-server
+    template: llama
+    args: [-hf, "ggml-org/Julia-1-GGUF:Q8_0", -np, 8, -c, 16384]
 ```
 
 ### Messages endpoint
@@ -199,14 +239,13 @@ curl -X POST http://localhost:8080/v1/messages \
 ```
 
 - `model` is required; the body, the query string and every header (`anthropic-version`, `anthropic-beta`, …) are passed as-is
-- an `anthropic` model forwards to the provider's `base_url` + `/v1/messages` (or `/v1/messages/count_tokens`) with the entry's `model`; aim sends the provider's `api_key` as `x-api-key` and drops the client's `Authorization`
-- a `llama-server` model forwards to llama-server's own `/v1/messages` with the same slot cache as chat requests; `count_tokens` starts the model when needed but takes no slot. llama.cpp drops `id_slot` on `/v1/messages` until [ggml-org/llama.cpp#28554](https://github.com/ggml-org/llama.cpp/pull/28554) is merged, so with `slots` above 1 llama-server picks the slot itself and the slot cache saves and restores the wrong sessions more often (replies stay correct, they are just computed again). With `slots: 1` there is only one slot and the cache works fully.
-- `chat-completion` and `systemone` models are rejected, and so is an `anthropic` model on `/v1/chat/completions` and `/v1/systemone`
-- errors aim writes itself use Anthropic's shape, `{"type":"error","error":{"type":"invalid_request_error" or "api_error","message":"…"}}`; errors from the provider or from llama-server (which answers in OpenAI's shape) are passed through unchanged
+- the model needs `type: anthropic`. An external provider gets its `api_key` as `X-Api-Key`; a local llama-server serves the same API itself, with the slot cache when the model uses `llama-slot-cache`
+- `count_tokens` starts a local model when needed but takes no slot
+- errors aim writes itself use Anthropic's shape, `{"type":"error","error":{"type":"invalid_request_error" or "api_error","message":"…"}}`; errors from the provider or from a local server (llama-server answers in OpenAI's shape) are passed through unchanged
 
 ### Images endpoint
 
-`/v1/images/generations` and `/v1/images/edits` serve `sd-server` models through sd-server's OpenAI-compatible images API:
+`/v1/images/generations` and `/v1/images/edits` serve models of `type: image` through sd-server's OpenAI-compatible images API:
 
 ```bash
 curl -X POST http://localhost:8080/v1/images/generations \
@@ -218,8 +257,7 @@ curl -X POST http://localhost:8080/v1/images/edits \
 ```
 
 - `model` is required: in the JSON body for `generations`, as a form field for `edits` (which must be `multipart/form-data`)
-- the body, its `Content-Type`, the query string and the headers are passed to sd-server as-is, `model` included (sd-server ignores it). Images come back as `b64_json`; there is no streaming
-- only `sd-server` models are accepted; every other type is rejected, and an `sd-server` model is rejected on the chat, messages and systemone endpoints
+- the body, its `Content-Type`, the query string and the headers are passed to sd-server as-is. Images come back as `b64_json`; there is no streaming
 - sd-server's `/sdapi/v1/*` and `/sdcpp/v1/*` APIs are not served
 
 ### With Claude Code
@@ -229,13 +267,13 @@ export ANTHROPIC_BASE_URL=http://localhost:8080
 export ANTHROPIC_API_KEY=any-value              # aim sends the provider's key itself
 export ANTHROPIC_MODEL=qwen3.6-35b               # an aim model selector
 export ANTHROPIC_DEFAULT_HAIKU_MODEL=qwen3.6-35b
-export CLAUDE_CODE_MAX_CONTEXT_TOKENS=128000     # the model's ctx; Claude Code assumes 200000 otherwise
+export CLAUDE_CODE_MAX_CONTEXT_TOKENS=128000     # context of one slot; Claude Code assumes 200000 otherwise
 export CLAUDE_CODE_MAX_OUTPUT_TOKENS=16000
 claude
 ```
 
-- Claude Code asks for `ANTHROPIC_MODEL` and, for background calls, `ANTHROPIC_DEFAULT_HAIKU_MODEL`. Point both at the same `llama-server` model: aim runs one llama-server per lane at a time, so a different haiku model on the same lane makes it switch models for every background call.
-- Claude Code compacts the conversation only on Anthropic's "prompt is too long" error, which llama-server does not send. Set `CLAUDE_CODE_MAX_CONTEXT_TOKENS` to the model's `ctx` so it compacts before the context is full (`CLAUDE_CODE_AUTO_COMPACT_WINDOW` moves that point, 100000 at the lowest), and keep `CLAUDE_CODE_MAX_OUTPUT_TOKENS` well below `ctx`.
+- Claude Code asks for `ANTHROPIC_MODEL` and, for background calls, `ANTHROPIC_DEFAULT_HAIKU_MODEL`. Point both at the same local model: a `local` provider runs one model at a time, so a different haiku model on the same provider makes it switch models for every background call.
+- Claude Code compacts the conversation only on Anthropic's "prompt is too long" error, which llama-server does not send. Set `CLAUDE_CODE_MAX_CONTEXT_TOKENS` to the context of one slot (`-c` divided by `-np`) so it compacts before the context is full (`CLAUDE_CODE_AUTO_COMPACT_WINDOW` moves that point, 100000 at the lowest), and keep `CLAUDE_CODE_MAX_OUTPUT_TOKENS` well below that.
 - with an `anthropic` provider that rejects Anthropic's newest beta fields, set `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1`
 
 ### With OpenAI SDK (Python)
@@ -244,7 +282,7 @@ claude
 from openai import OpenAI
 
 client = OpenAI(base_url="http://localhost:8080/v1", api_key="any-value")
-response = client.chat.completions.create(model="banyu-minipc/qwen3.6-35b", messages=[{"role": "user", "content": "Hello!"}], stream=True)
+response = client.chat.completions.create(model="qwen3.6-35b", messages=[{"role": "user", "content": "Hello!"}], stream=True)
 ```
 
 ## Platform
@@ -318,18 +356,26 @@ Layout:
 - On Windows `current` is a plain file naming the active folder (no symlink privileges needed), and `install` prints the binary path to put in `bin`.
 - `GITHUB_TOKEN` or `GH_TOKEN` is sent to the GitHub API when set, which raises the rate limit.
 
-Nothing is restarted. A `llama-server` model's `bin` defaults to `llama-server` from `PATH` (an `sd-server` model's to `sd-server`), so `aim serve` uses the new build the next time it starts the lane. Under systemd `~/.local/bin` is usually not on `PATH`: set `bin` to an absolute path (e.g. `/home/me/.local/bin/llama-server` or `<root>/llama.cpp/current/llama-server`), or add `Environment=PATH=/home/me/.local/bin:/usr/bin:/bin` to the unit.
+Nothing is restarted. A model with `bin: llama-server` or `bin: sd-server` runs the one from `PATH`, so `aim serve` uses the new build the next time it starts the server. Under systemd `~/.local/bin` is usually not on `PATH`: set `bin` to an absolute path (e.g. `/home/me/.local/bin/llama-server` or `<root>/llama.cpp/current/llama-server`), or add `Environment=PATH=/home/me/.local/bin:/usr/bin:/bin` to the unit.
 
 ## Structure
 
 ```
 aim/
-├── cmd/aim/main.go                 # Root command
-├── cmd/aim/serve.go                # `aim serve` command
-├── cmd/aim/backend.go              # `aim backend` command
+├── cmd/aim/                        # CLI: `aim serve`, `aim backend`
+├── internal/cors/                  # CORS handling
+├── internal/logger/                # Logging
+├── internal/manager/               # Backend ls/install
 ├── pkg/backend/                    # Backend descriptors (llama.cpp, sd.cpp)
-├── internal/manager/               # Backend add/ls/use/rm
-├── pkg/config/config.go            # YAML config loader
-├── pkg/proxy/proxy.go              # HTTP handler + streaming
-└── internal/logger/logger.go       # Logging utility
+├── pkg/config/                     # YAML config: schema, defaults, validation
+├── pkg/lane/                       # One running process per lane, swaps and idle stop
+├── pkg/process/                    # Starting, watching and stopping a server process
+├── pkg/middleware/                 # Hooks around a local server
+│   └── llamaslotcache/             # llama-slot-cache
+├── pkg/provider/                   # Builds the strategy of every model from the config
+├── pkg/router/                     # HTTP handlers per API
+└── pkg/strategy/                   # How a request is served
+    ├── local/                      # By a server aim runs
+    ├── remote/                     # By an external provider
+    └── forwarder/                  # HTTP forwarding and streaming
 ```
