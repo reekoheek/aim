@@ -77,7 +77,7 @@ func serve(cfgFile string) error {
 		l.Info("configured model", slog.String("id", modelID))
 	}
 
-	supervisor := lane.NewSupervisor(cfg.DefaultServer().IdleTimeoutDuration(), l)
+	supervisor := lane.NewSupervisor(l)
 	chatCompletionRouter := chatcompletion.New(cfg, l, supervisor)
 	systemOneRouter := systemone.New(cfg, l, supervisor)
 	messagesRouter := messages.New(cfg, l, supervisor)

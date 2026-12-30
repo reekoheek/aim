@@ -63,7 +63,8 @@ func newFakeLlamaConfig(t *testing.T, idleTimeoutSeconds int, models ...string) 
 
 func newTestSupervisor(t *testing.T, cfg *config.Config) *lane.Supervisor {
 	t.Helper()
-	supervisor := lane.NewSupervisor(cfg.DefaultServer().IdleTimeoutDuration(), testLogger)
+	cfg.DefaultServer()
+	supervisor := lane.NewSupervisor(testLogger)
 	t.Cleanup(func() {
 		closed := make(chan struct{})
 		go func() {

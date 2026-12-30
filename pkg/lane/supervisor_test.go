@@ -8,7 +8,7 @@ import (
 )
 
 func TestRunOnDifferentLanesKeepsBothRunning(t *testing.T) {
-	s := newTestSupervisor(t, 0)
+	s := newTestSupervisor(t)
 
 	gpu := runFake(t, s, "gpu", "a")
 	gpu.Release()
@@ -24,7 +24,7 @@ func TestRunOnDifferentLanesKeepsBothRunning(t *testing.T) {
 }
 
 func TestRunOnBusyLaneDoesNotBlockOtherLane(t *testing.T) {
-	s := newTestSupervisor(t, 0)
+	s := newTestSupervisor(t)
 	busy := runFake(t, s, "gpu", "a")
 	defer busy.Release()
 
@@ -43,7 +43,7 @@ func TestRunOnBusyLaneDoesNotBlockOtherLane(t *testing.T) {
 }
 
 func TestLeaseReleaseIsIdempotent(t *testing.T) {
-	s := newTestSupervisor(t, 0)
+	s := newTestSupervisor(t)
 	first := runFake(t, s, testLane, "a")
 	second := runFake(t, s, testLane, "a")
 
@@ -57,7 +57,7 @@ func TestLeaseReleaseIsIdempotent(t *testing.T) {
 }
 
 func TestCloseStopsEveryLane(t *testing.T) {
-	s := newTestSupervisor(t, 0)
+	s := newTestSupervisor(t)
 	gpu := runFake(t, s, "gpu", "a")
 	gpu.Release()
 	cpu := runFake(t, s, "cpu", "b")
@@ -68,13 +68,13 @@ func TestCloseStopsEveryLane(t *testing.T) {
 	if !gpu.Process.Exited() || !cpu.Process.Exited() {
 		t.Errorf("gpu exited %v, cpu exited %v, want both stopped", gpu.Process.Exited(), cpu.Process.Exited())
 	}
-	if _, err := Run(context.Background(), s, "gpu", "a", buildFake("a")); !errors.Is(err, ErrClosed) {
+	if _, err := Run(context.Background(), s, Spec{Name: "gpu"}, "a", buildFake("a")); !errors.Is(err, ErrClosed) {
 		t.Errorf("Run after close: error %v, want %v", err, ErrClosed)
 	}
 }
 
 func TestCloseInterruptsSwapWaitingForLease(t *testing.T) {
-	s := newTestSupervisor(t, 0)
+	s := newTestSupervisor(t)
 	old := runFake(t, s, testLane, "a")
 	defer old.Release()
 
@@ -97,10 +97,10 @@ func TestCloseInterruptsSwapWaitingForLease(t *testing.T) {
 }
 
 func TestCloseInterruptsStartBeforeProcessIsReady(t *testing.T) {
-	s := newTestSupervisor(t, 0)
+	s := newTestSupervisor(t)
 	started := make(chan error, 1)
 	go func() {
-		_, err := Run(context.Background(), s, testLane, "a", func() (*fakeProcess, error) {
+		_, err := Run(context.Background(), s, Spec{Name: testLane}, "a", func() (*fakeProcess, error) {
 			return &fakeProcess{waitForCancel: true}, nil
 		})
 		started <- err
@@ -123,7 +123,7 @@ func TestCloseInterruptsStartBeforeProcessIsReady(t *testing.T) {
 }
 
 func TestCloseWaitsForTurnPastDeadline(t *testing.T) {
-	s := newTestSupervisor(t, 0)
+	s := newTestSupervisor(t)
 	running := runFake(t, s, testLane, "a")
 	running.Release()
 	lane := s.Lane(testLane)
@@ -160,12 +160,12 @@ func TestRunLeavesProcessForCloseOnceShutdownBegins(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			s := newTestSupervisor(t, 0)
+			s := newTestSupervisor(t)
 			old := runFake(t, s, testLane, "a")
 			old.Release()
 
 			s.closeLifetime()
-			if _, err := Run(context.Background(), s, testLane, tt.model, tt.build); !errors.Is(err, ErrClosed) {
+			if _, err := Run(context.Background(), s, Spec{Name: testLane}, tt.model, tt.build); !errors.Is(err, ErrClosed) {
 				t.Errorf("Run during shutdown: error %v, want %v", err, ErrClosed)
 			}
 			if old.Process.Exited() {

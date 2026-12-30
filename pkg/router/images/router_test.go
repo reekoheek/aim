@@ -60,7 +60,7 @@ func newTestRouter(t *testing.T) *Router {
 		},
 		Providers: map[string]config.ProviderEntry{"p": {BaseURL: "http://127.0.0.1:1"}},
 	}
-	return New(cfg, testLogger, lane.NewSupervisor(0, testLogger))
+	return New(cfg, testLogger, lane.NewSupervisor(testLogger))
 }
 
 type errorBody struct {

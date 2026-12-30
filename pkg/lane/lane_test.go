@@ -61,9 +61,9 @@ func (p *fakeProcess) crash() {
 	p.crashed = true
 }
 
-func newTestSupervisor(t *testing.T, idleTimeout time.Duration) *Supervisor {
+func newTestSupervisor(t *testing.T) *Supervisor {
 	t.Helper()
-	s := NewSupervisor(idleTimeout, logger.New("ERROR"))
+	s := NewSupervisor(logger.New("ERROR"))
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
 		defer cancel()
@@ -80,9 +80,14 @@ func buildFake(model string) func() (*fakeProcess, error) {
 
 func runFake(t *testing.T, s *Supervisor, laneName string, model string) *Lease[*fakeProcess] {
 	t.Helper()
-	lease, err := Run(context.Background(), s, laneName, model, buildFake(model))
+	return runFakeOn(t, s, Spec{Name: laneName}, model)
+}
+
+func runFakeOn(t *testing.T, s *Supervisor, spec Spec, model string) *Lease[*fakeProcess] {
+	t.Helper()
+	lease, err := Run(context.Background(), s, spec, model, buildFake(model))
 	if err != nil {
-		t.Fatalf("Run(%q, %q): %v", laneName, model, err)
+		t.Fatalf("Run(%+v, %q): %v", spec, model, err)
 	}
 	return lease
 }
@@ -90,7 +95,7 @@ func runFake(t *testing.T, s *Supervisor, laneName string, model string) *Lease[
 func runFakeAsync(s *Supervisor, laneName string, model string) <-chan error {
 	ran := make(chan error, 1)
 	go func() {
-		lease, err := Run(context.Background(), s, laneName, model, buildFake(model))
+		lease, err := Run(context.Background(), s, Spec{Name: laneName}, model, buildFake(model))
 		if err == nil {
 			lease.Release()
 		}
@@ -152,7 +157,7 @@ func TestRunOnSameLane(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			s := newTestSupervisor(t, 0)
+			s := newTestSupervisor(t)
 
 			first := runFake(t, s, testLane, tt.models[0])
 			first.Release()
@@ -173,7 +178,7 @@ func TestRunOnSameLane(t *testing.T) {
 }
 
 func TestRunRestartsExitedProcess(t *testing.T) {
-	s := newTestSupervisor(t, 0)
+	s := newTestSupervisor(t)
 	first := runFake(t, s, testLane, "a")
 	first.Release()
 	first.Process.crash()
@@ -187,11 +192,11 @@ func TestRunRestartsExitedProcess(t *testing.T) {
 }
 
 func TestRunRejectsCanceledRequest(t *testing.T) {
-	s := newTestSupervisor(t, 0)
+	s := newTestSupervisor(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	if _, err := Run(ctx, s, testLane, "a", buildFake("a")); !errors.Is(err, context.Canceled) {
+	if _, err := Run(ctx, s, Spec{Name: testLane}, "a", buildFake("a")); !errors.Is(err, context.Canceled) {
 		t.Fatalf("error %v, want %v", err, context.Canceled)
 	}
 	if s.Lane(testLane).Process() != nil {
@@ -223,11 +228,11 @@ func TestRunFailures(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			s := newTestSupervisor(t, 0)
+			s := newTestSupervisor(t)
 			old := runFake(t, s, testLane, "a")
 			old.Release()
 
-			if _, err := Run(context.Background(), s, testLane, "b", tt.build); !errors.Is(err, tt.wantErr) {
+			if _, err := Run(context.Background(), s, Spec{Name: testLane}, "b", tt.build); !errors.Is(err, tt.wantErr) {
 				t.Fatalf("error %v, want %v", err, tt.wantErr)
 			}
 			if alive := !old.Process.Exited(); alive != tt.wantOldAlive {
@@ -245,7 +250,7 @@ func TestRunFailures(t *testing.T) {
 }
 
 func TestSwapWaitsForInFlightLease(t *testing.T) {
-	s := newTestSupervisor(t, 0)
+	s := newTestSupervisor(t)
 	old := runFake(t, s, testLane, "a")
 
 	swapped := runFakeAsync(s, testLane, "b")
@@ -276,7 +281,7 @@ func TestRunGivesUpWaitingForTurnWhenRequestCanceled(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			s := newTestSupervisor(t, 0)
+			s := newTestSupervisor(t)
 			old := runFake(t, s, testLane, "a")
 			swapped := runFakeAsync(s, testLane, "b")
 			waitForTurnHeld(t, s, testLane)
@@ -284,7 +289,7 @@ func TestRunGivesUpWaitingForTurnWhenRequestCanceled(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			waiting := make(chan error, 1)
 			go func() {
-				lease, err := Run(ctx, s, testLane, tt.model, buildFake(tt.model))
+				lease, err := Run(ctx, s, Spec{Name: testLane}, tt.model, buildFake(tt.model))
 				if err == nil {
 					lease.Release()
 				}
@@ -321,10 +326,11 @@ func TestIdleTimeout(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			s := newTestSupervisor(t, tt.idleTimeout)
+			s := newTestSupervisor(t)
+			spec := Spec{Name: testLane, IdleTimeout: tt.idleTimeout}
 			leases := make([]*Lease[*fakeProcess], tt.leases)
 			for i := range leases {
-				leases[i] = runFake(t, s, testLane, "a")
+				leases[i] = runFakeOn(t, s, spec, "a")
 			}
 			for _, lease := range leases[:tt.released] {
 				lease.Release()
@@ -351,12 +357,13 @@ func TestIdleTimeout(t *testing.T) {
 
 func TestIdleTimeoutRestartedByLaterLease(t *testing.T) {
 	const idleTimeout = 300 * time.Millisecond
-	s := newTestSupervisor(t, idleTimeout)
-	first := runFake(t, s, testLane, "a")
+	s := newTestSupervisor(t)
+	spec := Spec{Name: testLane, IdleTimeout: idleTimeout}
+	first := runFakeOn(t, s, spec, "a")
 	first.Release()
 
 	time.Sleep(idleTimeout / 2)
-	second := runFake(t, s, testLane, "a")
+	second := runFakeOn(t, s, spec, "a")
 	time.Sleep(idleTimeout)
 	if second.Process.Exited() {
 		t.Fatal("idle timer armed before the later lease stopped the process")
@@ -364,6 +371,35 @@ func TestIdleTimeoutRestartedByLaterLease(t *testing.T) {
 
 	second.Release()
 	waitUntil(t, "idle stop after the later lease", second.Process.Exited)
+}
+
+func TestIdleTimeoutIsPerLane(t *testing.T) {
+	s := newTestSupervisor(t)
+	short := runFakeOn(t, s, Spec{Name: "short", IdleTimeout: 100 * time.Millisecond}, "a")
+	long := runFakeOn(t, s, Spec{Name: "long", IdleTimeout: time.Hour}, "b")
+	never := runFakeOn(t, s, Spec{Name: "never"}, "c")
+	short.Release()
+	long.Release()
+	never.Release()
+
+	waitUntil(t, "idle stop on the short lane", short.Process.Exited)
+	time.Sleep(quietPeriod)
+	if long.Process.Exited() || never.Process.Exited() {
+		t.Errorf("long exited %v, never exited %v, want both running", long.Process.Exited(), never.Process.Exited())
+	}
+}
+
+func TestIdleTimeoutIsFixedByFirstRunOnLane(t *testing.T) {
+	s := newTestSupervisor(t)
+	runFakeOn(t, s, Spec{Name: testLane}, "a").Release()
+
+	later := runFakeOn(t, s, Spec{Name: testLane, IdleTimeout: 100 * time.Millisecond}, "a")
+	later.Release()
+
+	time.Sleep(quietPeriod)
+	if later.Process.Exited() {
+		t.Error("a later run changed the idle timeout of the lane")
+	}
 }
 
 func TestStopIfIdleIgnoresStaleTimer(t *testing.T) {
@@ -401,8 +437,9 @@ func TestStopIfIdleIgnoresStaleTimer(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			s := newTestSupervisor(t, time.Hour)
-			lease := runFake(t, s, testLane, "a")
+			s := newTestSupervisor(t)
+			spec := Spec{Name: testLane, IdleTimeout: time.Hour}
+			lease := runFakeOn(t, s, spec, "a")
 			lease.Release()
 			lane := s.Lane(testLane)
 			r := lane.resident
@@ -417,8 +454,9 @@ func TestStopIfIdleIgnoresStaleTimer(t *testing.T) {
 }
 
 func TestRunStartsNewProcessOnceIdleStopBegins(t *testing.T) {
-	s := newTestSupervisor(t, time.Hour)
-	old := runFake(t, s, testLane, "a")
+	s := newTestSupervisor(t)
+	spec := Spec{Name: testLane, IdleTimeout: time.Hour}
+	old := runFakeOn(t, s, spec, "a")
 	old.Release()
 	lane := s.Lane(testLane)
 	r := lane.resident
@@ -444,7 +482,7 @@ func TestRunStartsNewProcessOnceIdleStopBegins(t *testing.T) {
 	lane.endTurn()
 	receiveWithin(t, stopped, "idle stop")
 
-	fresh := runFake(t, s, testLane, "a")
+	fresh := runFakeOn(t, s, spec, "a")
 	defer fresh.Release()
 	if fresh.Process == old.Process {
 		t.Error("Run reused the process stopped after idle")

@@ -133,7 +133,7 @@ func TestHandlerRejectsInvalidRequest(t *testing.T) {
 				Providers: map[string]config.ProviderEntry{"p": {BaseURL: "http://127.0.0.1:1"}},
 			}
 
-			recorder := serveSystemOne(New(cfg, logger.New("ERROR"), lane.NewSupervisor(0, logger.New("ERROR"))), strings.NewReader(tt.body))
+			recorder := serveSystemOne(New(cfg, logger.New("ERROR"), lane.NewSupervisor(logger.New("ERROR"))), strings.NewReader(tt.body))
 
 			if recorder.Code != http.StatusBadRequest {
 				t.Errorf("status %d, want %d", recorder.Code, http.StatusBadRequest)
@@ -174,7 +174,7 @@ func TestHandlerWritesBodyErrorsAsJSON(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			recorder := serveSystemOne(New(&config.Config{}, logger.New("ERROR"), lane.NewSupervisor(0, logger.New("ERROR"))), tt.body)
+			recorder := serveSystemOne(New(&config.Config{}, logger.New("ERROR"), lane.NewSupervisor(logger.New("ERROR"))), tt.body)
 
 			if recorder.Code != http.StatusBadRequest {
 				t.Errorf("status %d, want %d", recorder.Code, http.StatusBadRequest)
@@ -229,7 +229,7 @@ func TestHandlerForwardsSystemOneModelToProvider(t *testing.T) {
 			}
 			body := `{"model":"decider","state":"hi","questions":` + validQuestions + tt.extra + `}`
 
-			recorder := serveSystemOne(New(cfg, logger.New("ERROR"), lane.NewSupervisor(0, logger.New("ERROR"))), strings.NewReader(body))
+			recorder := serveSystemOne(New(cfg, logger.New("ERROR"), lane.NewSupervisor(logger.New("ERROR"))), strings.NewReader(body))
 
 			if recorder.Code != http.StatusOK {
 				t.Fatalf("status %d, want %d: %s", recorder.Code, http.StatusOK, recorder.Body)
@@ -297,7 +297,7 @@ func TestNewStrategy(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := New(&config.Config{}, logger.New("ERROR"), lane.NewSupervisor(0, logger.New("ERROR"))).newStrategy("m", tt.entry)
+			got, err := New(&config.Config{}, logger.New("ERROR"), lane.NewSupervisor(logger.New("ERROR"))).newStrategy("m", tt.entry)
 			if tt.wantErr != "" {
 				if err == nil || err.Error() != tt.wantErr {
 					t.Fatalf("error %v, want %q", err, tt.wantErr)

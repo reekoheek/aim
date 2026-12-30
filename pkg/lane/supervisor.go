@@ -14,8 +14,12 @@ var (
 	ErrStartFailed = errors.New("failed to start process")
 )
 
+type Spec struct {
+	Name        string
+	IdleTimeout time.Duration
+}
+
 type Supervisor struct {
-	idleTimeout   time.Duration
 	logger        *logger.Logger
 	mu            sync.Mutex
 	lanes         map[string]*Lane
@@ -23,10 +27,9 @@ type Supervisor struct {
 	closeLifetime context.CancelFunc
 }
 
-func NewSupervisor(idleTimeout time.Duration, l *logger.Logger) *Supervisor {
+func NewSupervisor(l *logger.Logger) *Supervisor {
 	lifetime, closeLifetime := context.WithCancel(context.Background())
 	return &Supervisor{
-		idleTimeout:   idleTimeout,
 		logger:        l,
 		lanes:         make(map[string]*Lane),
 		lifetime:      lifetime,
@@ -44,8 +47,8 @@ func (l *Lease[T]) Release() {
 	l.once.Do(l.release)
 }
 
-func Run[T Process](ctx context.Context, s *Supervisor, laneName string, model string, build func() (T, error)) (*Lease[T], error) {
-	lane := s.laneNamed(laneName)
+func Run[T Process](ctx context.Context, s *Supervisor, spec Spec, model string, build func() (T, error)) (*Lease[T], error) {
+	lane := s.laneFor(spec)
 	r, err := lane.run(ctx, s.lifetime, model, func() (Process, error) {
 		return build()
 	})
@@ -65,14 +68,14 @@ func (s *Supervisor) Lane(name string) *Lane {
 	return s.lanes[name]
 }
 
-func (s *Supervisor) laneNamed(name string) *Lane {
+func (s *Supervisor) laneFor(spec Spec) *Lane {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	lane, ok := s.lanes[name]
+	lane, ok := s.lanes[spec.Name]
 	if !ok {
-		lane = newLane(name, s.idleTimeout, s.logger)
-		s.lanes[name] = lane
+		lane = newLane(spec, s.logger)
+		s.lanes[spec.Name] = lane
 	}
 	return lane
 }

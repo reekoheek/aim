@@ -25,7 +25,7 @@ func TestHandleForwardsToEndpointPath(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := newFakeSDConfig(t, "m")
-			supervisor := newTestSupervisor(t, cfg)
+			supervisor := newTestSupervisor(t)
 			s := NewStrategy(cfg, testLogger, supervisor, "m", tt.path)
 			req := &strategy.Request{Body: []byte(`{"model":"m"}`), ContentType: tt.contentType, Headers: http.Header{}}
 
@@ -58,7 +58,7 @@ func TestHandleWritesStartFailureWithRequestErrorWriter(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := newFakeSDConfig(t, "m")
 			cfg.Models["m"].SDCpp.Bin = filepath.Join(t.TempDir(), "missing-sd-server")
-			supervisor := newTestSupervisor(t, cfg)
+			supervisor := newTestSupervisor(t)
 			s := NewStrategy(cfg, testLogger, supervisor, "m", strategy.ImageGenerationsPath)
 
 			recorder := httptest.NewRecorder()

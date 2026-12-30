@@ -100,9 +100,9 @@ func newFakeSDConfig(t *testing.T, models ...string) *config.Config {
 	return cfg
 }
 
-func newTestSupervisor(t *testing.T, cfg *config.Config) *lane.Supervisor {
+func newTestSupervisor(t *testing.T) *lane.Supervisor {
 	t.Helper()
-	supervisor := lane.NewSupervisor(cfg.DefaultServer().IdleTimeoutDuration(), testLogger)
+	supervisor := lane.NewSupervisor(testLogger)
 	t.Cleanup(func() {
 		closed := make(chan struct{})
 		go func() {
@@ -177,7 +177,7 @@ func TestRunServerUsesModelLane(t *testing.T) {
 			for model, laneName := range tt.lanes {
 				cfg.Models[model].SDCpp.Lane = laneName
 			}
-			supervisor := newTestSupervisor(t, cfg)
+			supervisor := newTestSupervisor(t)
 
 			first, err := runServer(context.Background(), supervisor, cfg, testLogger, "a")
 			if err != nil {
@@ -197,11 +197,32 @@ func TestRunServerUsesModelLane(t *testing.T) {
 	}
 }
 
+func TestRunServerStopsAfterConfiguredIdleTimeout(t *testing.T) {
+	cfg := newFakeSDConfig(t, "a")
+	idleTimeoutSeconds := 1
+	cfg.Server.IdleTimeout = &idleTimeoutSeconds
+
+	running, err := runServer(context.Background(), newTestSupervisor(t), cfg, testLogger, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	running.Release()
+
+	deadline := time.After(5 * time.Second)
+	for !running.Process.Exited() {
+		select {
+		case <-deadline:
+			t.Fatal("server still running after the idle timeout")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
 func TestRunServerRejectsOtherModelTypes(t *testing.T) {
 	cfg := &config.Config{Models: map[string]config.ModelEntry{
 		"chat": {Type: config.ModelTypeLlamaServer, LlamaCpp: &config.LlamaCppEntry{}},
 	}}
-	supervisor := newTestSupervisor(t, cfg)
+	supervisor := newTestSupervisor(t)
 
 	_, err := runServer(context.Background(), supervisor, cfg, testLogger, "chat")
 	if err == nil {

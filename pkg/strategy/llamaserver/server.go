@@ -79,7 +79,8 @@ func runServer(ctx context.Context, supervisor *lane.Supervisor, cfg *config.Con
 	if err != nil {
 		return nil, err
 	}
-	return lane.Run(ctx, supervisor, entry.Lane, selector, func() (*Server, error) {
+	spec := lane.Spec{Name: entry.Lane, IdleTimeout: cfg.Server.IdleTimeoutDuration()}
+	return lane.Run(ctx, supervisor, spec, selector, func() (*Server, error) {
 		return prepareServer(selector, entry, cfg.DefaultServer(), l)
 	})
 }

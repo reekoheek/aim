@@ -53,10 +53,10 @@ type Lane struct {
 	resident    *resident
 }
 
-func newLane(name string, idleTimeout time.Duration, l *logger.Logger) *Lane {
+func newLane(spec Spec, l *logger.Logger) *Lane {
 	return &Lane{
-		name:        name,
-		idleTimeout: idleTimeout,
+		name:        spec.Name,
+		idleTimeout: spec.IdleTimeout,
 		logger:      l,
 		turn:        make(chan struct{}, 1),
 	}
