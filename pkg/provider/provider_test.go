@@ -25,6 +25,7 @@ const (
 	fakeServerModeServe      = "serve"
 	fakeServerOrphanInterval = 100 * time.Millisecond
 	fakeListenFlag           = "--listen="
+	fakeModelEnv             = "AIM_FAKE_PROVIDER_MODEL"
 	waitTimeout              = 10 * time.Second
 	pollInterval             = 10 * time.Millisecond
 )
@@ -45,6 +46,7 @@ type fakeReply struct {
 	Args []string
 	Path string
 	Body string
+	Env  string
 }
 
 func TestMain(m *testing.M) {
@@ -67,7 +69,7 @@ func runFakeServer(args []string) {
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {})
 	mux.HandleFunc("POST /", func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		json.NewEncoder(w).Encode(fakeReply{PID: os.Getpid(), Args: args, Path: r.URL.Path, Body: string(body)})
+		json.NewEncoder(w).Encode(fakeReply{PID: os.Getpid(), Args: args, Path: r.URL.Path, Body: string(body), Env: os.Getenv(fakeModelEnv)})
 	})
 	for _, arg := range args {
 		if address, ok := strings.CutPrefix(arg, fakeListenFlag); ok {
@@ -149,6 +151,23 @@ func TestLocalModelServesEveryTypeFromOneProcess(t *testing.T) {
 		}
 		if renamed := reply.Body == `{"model":"upstream"}`; renamed == (path == strategy.ImageEditsPath) {
 			t.Errorf("%s received body %s", path, reply.Body)
+		}
+	}
+}
+
+func TestLocalModelEnvironment(t *testing.T) {
+	t.Setenv(fakeModelEnv, "inherited")
+	first := fakeModel(t, "gpu", config.ModelTypeChatCompletion)
+	first.Env = []string{fakeModelEnv + "=first"}
+	second := fakeModel(t, "gpu", config.ModelTypeChatCompletion)
+	resolver := New(&config.Config{
+		Providers: map[string]config.Provider{"gpu": {Type: config.ProviderTypeLocal}},
+		Models:    map[string]config.Model{"first": first, "second": second},
+	}, newTestSupervisor(t), testLogger)
+
+	for selector, want := range map[string]string{"first": "first", "second": "inherited"} {
+		if got := send(t, resolver, selector, strategy.ChatCompletionsPath, "").Env; got != want {
+			t.Errorf("%s received %q, want %q", selector, got, want)
 		}
 	}
 }

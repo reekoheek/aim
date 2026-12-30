@@ -31,6 +31,25 @@ func (v *textList) UnmarshalYAML(node *yaml.Node) error {
 	return err
 }
 
+type textMap map[string]string
+
+func (v *textMap) UnmarshalYAML(node *yaml.Node) error {
+	var items map[string]yaml.Node
+	if node.Kind != yaml.MappingNode || node.Decode(&items) != nil {
+		return fmt.Errorf("line %d: value must be a map with unique names such as NAME: \"value\"", node.Line)
+	}
+	values := make(textMap, len(items))
+	for name, item := range items {
+		value := dereference(&item)
+		if value.Kind != yaml.ScalarNode || value.ShortTag() == nullTag {
+			return fmt.Errorf("line %d: value of %s must be plain text, use \"\" for an empty one", item.Line, name)
+		}
+		values[name] = value.Value
+	}
+	*v = values
+	return nil
+}
+
 func scalarItems(list *yaml.Node) ([]string, error) {
 	values := make([]string, 0, len(list.Content))
 	for _, item := range list.Content {

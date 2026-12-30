@@ -33,7 +33,7 @@ func TestExpandArgs(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			args := []string{tt.arg}
-			got, err := expandArgs(args, 8090)
+			got, err := serverVariables(8090).expandArgs(args)
 			if args[0] != tt.arg {
 				t.Errorf("configured argument changed to %q", args[0])
 			}
@@ -52,4 +52,50 @@ func TestExpandArgs(t *testing.T) {
 
 func TestLoadRejectsUnsetVariable(t *testing.T) {
 	expectLoadError(t, localModel("type: image\nbin: x\nargs: [\"${AIM_TEST_UNSET}\"]"), `model "m": argument "${AIM_TEST_UNSET}": environment variable AIM_TEST_UNSET is not set`)
+}
+
+func TestLoadModelEnv(t *testing.T) {
+	t.Setenv("AIM_TEST_DIR", "/inherited")
+	tests := []struct {
+		name     string
+		env      string
+		wantEnv  []string
+		wantArgs []string
+	}{
+		{name: "without env", env: "{}", wantArgs: []string{"/inherited", "127.0.0.1:8090"}},
+		{name: "sorted plain values", env: `{ KV_Q8: 1, EMPTY: "" }`, wantEnv: []string{"EMPTY=", "KV_Q8=1"}, wantArgs: []string{"/inherited", "127.0.0.1:8090"}},
+		{name: "overrides aim's environment", env: `{ AIM_TEST_DIR: /own }`, wantEnv: []string{"AIM_TEST_DIR=/own"}, wantArgs: []string{"/own", "127.0.0.1:8090"}},
+		{name: "extends the value it overrides", env: `{ AIM_TEST_DIR: "${AIM_TEST_DIR}/${PORT}" }`, wantEnv: []string{"AIM_TEST_DIR=/inherited/8090"}, wantArgs: []string{"/inherited/8090", "127.0.0.1:8090"}},
+		{name: "overrides host", env: `{ HOST: 0.0.0.0 }`, wantEnv: []string{"HOST=0.0.0.0"}, wantArgs: []string{"/inherited", "0.0.0.0:8090"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := loadText(t, localModel("type: image\nbin: x\nport: 8090\nargs: [\"${AIM_TEST_DIR}\", \"${HOST}:${PORT}\"]\nenv: "+tt.env))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if model := cfg.Models["m"]; !slices.Equal(model.Env, tt.wantEnv) || !slices.Equal(model.Args, tt.wantArgs) {
+				t.Errorf("env %q, args %q, want %q, %q", model.Env, model.Args, tt.wantEnv, tt.wantArgs)
+			}
+		})
+	}
+}
+
+func TestLoadRejectsInvalidEnv(t *testing.T) {
+	tests := []struct {
+		name string
+		env  string
+		want string
+	}{
+		{name: "port", env: "PORT: 1", want: `model "m": env PORT is set by aim, use port`},
+		{name: "invalid name", env: "A-B: x", want: `model "m": env "A-B" is not an environment variable name`},
+		{name: "unset variable", env: `A: "${AIM_TEST_UNSET}"`, want: `model "m": env A: environment variable AIM_TEST_UNSET is not set`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			expectLoadError(t, localModel("type: image\nbin: x\nenv: { "+tt.env+" }"), tt.want)
+		})
+	}
 }

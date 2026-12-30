@@ -156,13 +156,14 @@ A model on a `local` provider is a server that aim starts on demand. A provider 
 | `template` | none | One template name or a list, put before `args` in that order |
 | `args` | none | Arguments, one item per flag or value |
 | `port` | derived from the model name | Port the server listens on, always on `127.0.0.1` |
+| `env` | none | Environment variables of this server, as `NAME: "value"`. They override aim's own |
 | `health_path` | `/health` | Answers 200 once the server is ready |
 | `start_timeout` | 30 | Seconds to wait until the server is ready, 0 = no limit |
 | `middlewares` | none | `llama-slot-cache`, see below |
 
 - Every flag and every value is an item of its own: `"-np"` and `"2"`, not `"-np 2"`.
-- aim sets two environment variables for every server, whatever its `bin`: `HOST` (always `127.0.0.1`) and `PORT`. A server that does not read them itself takes them through its arguments, as in `"--port"`, `"${PORT}"`.
-- `${NAME}` in `template` and `args` is replaced with an environment variable: `HOST` and `PORT` as above, anything else from aim's own environment. A variable that is not set stops aim at startup. Write `$${NAME}` for a literal `${NAME}`; `$NAME` and `~` are passed as-is.
+- aim sets two environment variables for every server, whatever its `bin`: `HOST` (`127.0.0.1`) and `PORT`. A server that does not read them itself takes them through its arguments, as in `"--port"`, `"${PORT}"`.
+- `${NAME}` in `template` and `args` is replaced with the environment variable the server gets: from its `env`, else `HOST` and `PORT` as above, else from aim's own environment. Values of `env` can use `${NAME}` too, for example `PATH: "/opt/bin:${PATH}"`. `PORT` cannot be set in `env`, use `port`. A variable that is not set stops aim at startup. Write `$${NAME}` for a literal `${NAME}`; `$NAME` and `~` are passed as-is.
 - aim adds no arguments of its own, apart from those of a middleware. For llama-server you probably want `--offline --no-ui --no-cors-credentials --cors-origins localhost --log-colors off`, as in the `llama` template above.
 - Under systemd `~/.local/bin` is usually not on `PATH`: set `bin` to an absolute path, or add `Environment=PATH=/home/me/.local/bin:/usr/bin:/bin` to the unit.
 - When a server has to stop, aim interrupts it and kills it after 30 seconds.

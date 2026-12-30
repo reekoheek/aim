@@ -80,6 +80,7 @@ func localSpec(cfg *config.Config, selector string, l *logger.Logger) local.Spec
 		Lane:         lane.Spec{Name: model.Provider, IdleTimeout: cfg.Providers[model.Provider].IdleTimeout},
 		Bin:          model.Bin,
 		Args:         model.Args,
+		Env:          model.Env,
 		Port:         model.Port,
 		HealthPath:   model.HealthPath,
 		StartTimeout: model.StartTimeout,

@@ -18,6 +18,7 @@ import (
 const (
 	fakeProcessEnv             = "AIM_FAKE_PROCESS"
 	fakeProcessModeServe       = "serve"
+	fakeProcessHealthEnv       = "AIM_FAKE_PROCESS_HEALTH"
 	fakeProcessModeEnvironment = "environment"
 	fakeProcessModeFlood       = "flood"
 	fakeProcessModeHang        = "hang"
@@ -39,7 +40,7 @@ func TestMain(m *testing.M) {
 		runFakeServer(os.Args[1:])
 	case fakeProcessModeEnvironment:
 		go exitWhenOrphaned(os.Getppid())
-		runFakeServer([]string{fakeHostFlag, os.Getenv("HOST"), fakePortFlag, os.Getenv("PORT"), fakeHealthPathFlag, "/health"})
+		runFakeServer([]string{fakeHostFlag, os.Getenv("HOST"), fakePortFlag, os.Getenv("PORT"), fakeHealthPathFlag, os.Getenv(fakeProcessHealthEnv)})
 	case fakeProcessModeFlood:
 		go exitWhenOrphaned(os.Getppid())
 		os.Stderr.WriteString(strings.Repeat("x", fakeFloodBytes))
@@ -169,18 +170,32 @@ func TestStart(t *testing.T) {
 	}
 }
 
-func TestStartSetsHostAndPortVariables(t *testing.T) {
-	t.Setenv(fakeProcessEnv, fakeProcessModeEnvironment)
-	t.Setenv("HOST", "machine-name")
-	t.Setenv("PORT", "1")
-	spec := fakeSpec(t, "/health", "/health")
-	spec.Args = nil
-	spec.StartTimeout = startWithin
-	p := New(spec, testLogger)
-	defer p.Stop(context.Background())
+func TestStartSetsEnvironment(t *testing.T) {
+	tests := []struct {
+		name string
+		env  []string
+	}{
+		{name: "host and port win over aim's environment", env: []string{fakeProcessHealthEnv + "=/health"}},
+		{name: "spec overrides host but not port", env: []string{fakeProcessHealthEnv + "=/health", "HOST=localhost", "PORT=2"}},
+	}
 
-	if err := p.Start(context.Background()); err != nil {
-		t.Errorf("server listening on HOST and PORT did not become ready: %v", err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(fakeProcessEnv, fakeProcessModeEnvironment)
+			t.Setenv(fakeProcessHealthEnv, "/inherited")
+			t.Setenv("HOST", "machine-name")
+			t.Setenv("PORT", "1")
+			spec := fakeSpec(t, "/health", "/health")
+			spec.Args = nil
+			spec.Env = tt.env
+			spec.StartTimeout = startWithin
+			p := New(spec, testLogger)
+			defer p.Stop(context.Background())
+
+			if err := p.Start(context.Background()); err != nil {
+				t.Errorf("server configured through its environment did not become ready: %v", err)
+			}
+		})
 	}
 }
 

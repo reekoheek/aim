@@ -24,6 +24,7 @@ type Spec struct {
 	Lane         lane.Spec
 	Bin          string
 	Args         []string
+	Env          []string
 	Port         int
 	HealthPath   string
 	StartTimeout time.Duration
@@ -58,6 +59,7 @@ func prepareServer(spec Spec, l *logger.Logger) (*server, error) {
 			Host:         process.DefaultHost,
 			Port:         spec.Port,
 			Args:         args,
+			Env:          spec.Env,
 			HealthPath:   spec.HealthPath,
 			StartTimeout: spec.StartTimeout,
 			StopTimeout:  stopTimeout,

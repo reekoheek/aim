@@ -271,7 +271,7 @@ func TestLoadModelTypesPerProvider(t *testing.T) {
 
 func TestLoadRejectsLocalFieldsOnExternalProvider(t *testing.T) {
 	for _, field := range []string{
-		"bin: x", "args: [a]", "template: t", "middlewares: [llama-slot-cache]", "port: 1", "health_path: /x", "start_timeout: 0",
+		"bin: x", "args: [a]", "env: { A: b }", "template: t", "middlewares: [llama-slot-cache]", "port: 1", "health_path: /x", "start_timeout: 0",
 	} {
 		t.Run(field, func(t *testing.T) {
 			name, _, _ := strings.Cut(field, ":")

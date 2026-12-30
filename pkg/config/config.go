@@ -96,6 +96,7 @@ type Model struct {
 	Model         string
 	Bin           string
 	Args          []string
+	Env           []string
 	Port          int
 	HealthPath    string
 	StartTimeout  time.Duration
@@ -152,6 +153,7 @@ type modelDocument struct {
 	Middlewares  textList  `yaml:"middlewares"`
 	Template     oneOrMany `yaml:"template"`
 	Args         textList  `yaml:"args"`
+	Env          textMap   `yaml:"env"`
 	Port         *int      `yaml:"port"`
 	HealthPath   string    `yaml:"health_path"`
 	StartTimeout *int      `yaml:"start_timeout"`
@@ -350,6 +352,7 @@ func (m modelDocument) rejectLocalFields() error {
 	}{
 		{"bin", m.Bin != ""},
 		{"args", len(m.Args) > 0},
+		{"env", len(m.Env) > 0},
 		{"template", len(m.Template) > 0},
 		{"middlewares", len(m.Middlewares) > 0},
 		{"port", m.Port != nil},
@@ -376,7 +379,12 @@ func (d document) resolveLocalModel(cfg *Config, selector string, model Model) (
 	if err != nil {
 		return Model{}, err
 	}
-	args, err := expandArgs(templated, port)
+	variables := serverVariables(port)
+	env, err := variables.expandEnv(m.Env)
+	if err != nil {
+		return Model{}, err
+	}
+	args, err := variables.overriddenBy(env).expandArgs(templated)
 	if err != nil {
 		return Model{}, err
 	}
@@ -391,6 +399,7 @@ func (d document) resolveLocalModel(cfg *Config, selector string, model Model) (
 
 	model.Bin = m.Bin
 	model.Args = args
+	model.Env = assignments(env)
 	model.Port = port
 	model.HealthPath = healthPath
 	model.StartTimeout = startTimeout

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -104,5 +105,32 @@ func checkDecoded(t *testing.T, err error, want string) {
 	}
 	if got != want {
 		t.Fatalf("error %q, want %q", got, want)
+	}
+}
+
+func TestTextMap(t *testing.T) {
+	const notMap = `value must be a map with unique names such as NAME: "value"`
+	tests := []struct {
+		name    string
+		text    string
+		want    textMap
+		wantErr string
+	}{
+		{name: "scalars", text: `{A: 1, B: on, C: ""}`, want: textMap{"A": "1", "B": "on", "C": ""}},
+		{name: "alias", text: `{A: &x y, B: *x}`, want: textMap{"A": "y", "B": "y"}},
+		{name: "list", text: "[A=1]", wantErr: "line 1: " + notMap},
+		{name: "duplicate", text: "{A: 1, A: 2}", wantErr: "line 1: " + notMap},
+		{name: "empty value", text: "{A: }", wantErr: `line 1: value of A must be plain text, use "" for an empty one`},
+		{name: "nested", text: "{A: [b]}", wantErr: `line 1: value of A must be plain text, use "" for an empty one`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got textMap
+			checkDecoded(t, yaml.Unmarshal([]byte(tt.text), &got), tt.wantErr)
+			if tt.wantErr == "" && !maps.Equal(got, tt.want) {
+				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
 	}
 }

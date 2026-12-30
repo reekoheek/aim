@@ -37,6 +37,7 @@ type Spec struct {
 	Host         string
 	Port         int
 	Args         []string
+	Env          []string
 	HealthPath   string
 	StartTimeout time.Duration
 	StopTimeout  time.Duration
@@ -87,7 +88,9 @@ func (p *Process) Start(ctx context.Context) error {
 	ln.Close()
 
 	p.cmd = exec.CommandContext(context.Background(), binPath, p.spec.Args...)
-	p.cmd.Env = append(os.Environ(), HostVariable+"="+p.spec.Host, PortVariable+"="+strconv.Itoa(p.spec.Port))
+	p.cmd.Env = append(os.Environ(), HostVariable+"="+p.spec.Host)
+	p.cmd.Env = append(p.cmd.Env, p.spec.Env...)
+	p.cmd.Env = append(p.cmd.Env, PortVariable+"="+strconv.Itoa(p.spec.Port))
 	p.cmd.Stdout = os.Stdout
 	stderr, err := p.cmd.StderrPipe()
 	if err != nil {
