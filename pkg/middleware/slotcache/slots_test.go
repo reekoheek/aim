@@ -1,4 +1,4 @@
-package llamaslotcache
+package slotcache
 
 import (
 	"context"

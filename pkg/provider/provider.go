@@ -8,7 +8,7 @@ import (
 	"github.com/reekoheek/aim/pkg/config"
 	"github.com/reekoheek/aim/pkg/lane"
 	"github.com/reekoheek/aim/pkg/middleware"
-	"github.com/reekoheek/aim/pkg/middleware/llamaslotcache"
+	"github.com/reekoheek/aim/pkg/middleware/slotcache"
 	"github.com/reekoheek/aim/pkg/strategy"
 	"github.com/reekoheek/aim/pkg/strategy/local"
 	"github.com/reekoheek/aim/pkg/strategy/remote"
@@ -94,19 +94,19 @@ func middlewareFactories(cfg *config.Config, selector string, l *logger.Logger) 
 	var factories []middleware.Factory
 	for _, name := range model.Middlewares {
 		switch name {
-		case config.MiddlewareLlamaSlotCache:
+		case config.MiddlewareSlotCache:
 			factories = append(factories, func() middleware.Middleware {
-				return llamaslotcache.New(selector, model.ParallelSlots, SlotCacheSettings(cfg), l)
+				return slotcache.New(selector, model.ParallelSlots, SlotCacheSettings(cfg), l)
 			})
 		}
 	}
 	return factories
 }
 
-func SlotCacheSettings(cfg *config.Config) llamaslotcache.Settings {
-	return llamaslotcache.Settings{
-		Dir:        cfg.LlamaSlotCache.Path,
-		Expiration: cfg.LlamaSlotCache.Expiration,
-		MaxFiles:   cfg.LlamaSlotCache.MaxFiles,
+func SlotCacheSettings(cfg *config.Config) slotcache.Settings {
+	return slotcache.Settings{
+		Dir:        cfg.SlotCache.Path,
+		Expiration: cfg.SlotCache.Expiration,
+		MaxFiles:   cfg.SlotCache.MaxFiles,
 	}
 }

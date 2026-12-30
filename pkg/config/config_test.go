@@ -12,7 +12,7 @@ import (
 const exampleConfig = `
 aim: { host: 0.0.0.0, port: 8080, idle_timeout: 300, cors_origins: ['*'] }
 middlewares:
-  llama-slot-cache: { path: /var/cache/aim/slots, expiration: 1h, max_files: 8 }
+  slot-cache: { path: /var/cache/aim/slots, expiration: 1h, max_files: 8 }
 templates:
   llama: [--host, "127.0.0.1", --port, "${PORT}", -ngl, 999]
   spec-mtp: [--spec-type, draft-mtp, --spec-draft-n-max, 3]
@@ -25,7 +25,7 @@ models:
     type: [chat-completion, anthropic]
     provider: local-big
     bin: llama-server
-    middlewares: [llama-slot-cache]
+    middlewares: [slot-cache]
     template: [llama, spec-mtp]
     args: [-hf, org/repo, -np, 2, -c, 256000]
   flux-schnell:
@@ -73,8 +73,8 @@ func localModel(settings string) string {
 
 func TestLoadExample(t *testing.T) {
 	want := &Config{
-		Aim:            Aim{Host: "0.0.0.0", Port: 8080, IdleTimeout: 5 * time.Minute, CORSOrigins: []string{"*"}},
-		LlamaSlotCache: LlamaSlotCache{Path: "/var/cache/aim/slots", Expiration: time.Hour, MaxFiles: 8},
+		Aim:       Aim{Host: "0.0.0.0", Port: 8080, IdleTimeout: 5 * time.Minute, CORSOrigins: []string{"*"}},
+		SlotCache: SlotCache{Path: "/var/cache/aim/slots", Expiration: time.Hour, MaxFiles: 8},
 		Providers: map[string]Provider{
 			"local-big":   {Type: ProviderTypeLocal, IdleTimeout: 5 * time.Minute},
 			"local-small": {Type: ProviderTypeLocal},
@@ -93,7 +93,7 @@ func TestLoadExample(t *testing.T) {
 				Port:          48008,
 				HealthPath:    "/health",
 				StartTimeout:  30 * time.Second,
-				Middlewares:   []string{MiddlewareLlamaSlotCache},
+				Middlewares:   []string{MiddlewareSlotCache},
 				ParallelSlots: 2,
 			},
 			"flux-schnell": {
@@ -138,8 +138,8 @@ func TestLoadDefaults(t *testing.T) {
 			if want := (Aim{Host: "0.0.0.0", Port: 8080, IdleTimeout: 5 * time.Minute}); !reflect.DeepEqual(got.Aim, want) {
 				t.Errorf("aim %+v, want %+v", got.Aim, want)
 			}
-			if got.LlamaSlotCache.Expiration != time.Hour || got.LlamaSlotCache.MaxFiles != 3 || !strings.HasSuffix(got.LlamaSlotCache.Path, filepath.Join("aim", "slots")) {
-				t.Errorf("slot cache %+v, want the defaults", got.LlamaSlotCache)
+			if got.SlotCache.Expiration != time.Hour || got.SlotCache.MaxFiles != 3 || !strings.HasSuffix(got.SlotCache.Path, filepath.Join("aim", "slots")) {
+				t.Errorf("slot cache %+v, want the defaults", got.SlotCache)
 			}
 		})
 	}
@@ -148,7 +148,7 @@ func TestLoadDefaults(t *testing.T) {
 func TestLoadZeroMeansUnlimited(t *testing.T) {
 	got, err := loadText(t, `
 aim: { idle_timeout: 0 }
-middlewares: { llama-slot-cache: { expiration: 0, max_files: 0 } }
+middlewares: { slot-cache: { expiration: 0, max_files: 0 } }
 providers: { inherits: { type: local }, overrides: { type: local, idle_timeout: 60 } }
 models: { m: { type: image, provider: inherits, bin: sd, start_timeout: 0, args: ["${PORT}"] } }
 `)
@@ -158,8 +158,8 @@ models: { m: { type: image, provider: inherits, bin: sd, start_timeout: 0, args:
 	if got.Aim.IdleTimeout != 0 || got.Providers["inherits"].IdleTimeout != 0 || got.Models["m"].StartTimeout != 0 {
 		t.Errorf("aim %+v, providers %+v, models %+v, want no timeouts", got.Aim, got.Providers, got.Models)
 	}
-	if got.LlamaSlotCache.Expiration != 0 || got.LlamaSlotCache.MaxFiles != 0 {
-		t.Errorf("slot cache %+v, want no limits", got.LlamaSlotCache)
+	if got.SlotCache.Expiration != 0 || got.SlotCache.MaxFiles != 0 {
+		t.Errorf("slot cache %+v, want no limits", got.SlotCache)
 	}
 	if got.Providers["overrides"].IdleTimeout != time.Minute {
 		t.Errorf("override %v, want %v", got.Providers["overrides"].IdleTimeout, time.Minute)
@@ -178,8 +178,8 @@ func TestLoadRejectsInvalidSettings(t *testing.T) {
 		{"unknown middleware settings", "middlewares: { other: {} }", "field other not found"},
 		{"negative aim port", "aim: { port: -1 }", "aim: port must be between 1 and 65535"},
 		{"negative idle timeout", "aim: { idle_timeout: -1 }", "aim: idle_timeout must be >= 0"},
-		{"negative max files", "middlewares: { llama-slot-cache: { max_files: -1 } }", "max_files must be >= 0"},
-		{"negative expiration", "middlewares: { llama-slot-cache: { expiration: -1h } }", "expiration must be >= 0"},
+		{"negative max files", "middlewares: { slot-cache: { max_files: -1 } }", "max_files must be >= 0"},
+		{"negative expiration", "middlewares: { slot-cache: { expiration: -1h } }", "expiration must be >= 0"},
 		{"empty provider type", "providers: { p: { type: } }", `provider "p": type is empty`},
 		{"unknown provider type", "providers: { p: { type: azure } }", `unknown type "azure", use one of anthropic, google, llama.cpp, local, openai`},
 		{"negative provider idle timeout", "providers: { p: { type: local, idle_timeout: -1 } }", "idle_timeout must be >= 0"},
@@ -271,7 +271,7 @@ func TestLoadModelTypesPerProvider(t *testing.T) {
 
 func TestLoadRejectsLocalFieldsOnExternalProvider(t *testing.T) {
 	for _, field := range []string{
-		"bin: x", "args: [a]", "env: { A: b }", "template: t", "middlewares: [llama-slot-cache]", "port: 1", "health_path: /x", "start_timeout: 0",
+		"bin: x", "args: [a]", "env: { A: b }", "template: t", "middlewares: [slot-cache]", "port: 1", "health_path: /x", "start_timeout: 0",
 	} {
 		t.Run(field, func(t *testing.T) {
 			name, _, _ := strings.Cut(field, ":")
@@ -441,12 +441,12 @@ func TestUsesMiddleware(t *testing.T) {
 	}{
 		{name: "no models"},
 		{name: "unused", models: map[string]Model{"a": {}}},
-		{name: "used by one model", models: map[string]Model{"a": {}, "b": {Middlewares: []string{MiddlewareLlamaSlotCache}}}, want: true},
+		{name: "used by one model", models: map[string]Model{"a": {}, "b": {Middlewares: []string{MiddlewareSlotCache}}}, want: true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := (&Config{Models: tt.models}).UsesMiddleware(MiddlewareLlamaSlotCache); got != tt.want {
+			if got := (&Config{Models: tt.models}).UsesMiddleware(MiddlewareSlotCache); got != tt.want {
 				t.Errorf("got %v, want %v", got, tt.want)
 			}
 		})

@@ -4,11 +4,11 @@ import "testing"
 
 func TestSlotCacheParallelSlots(t *testing.T) {
 	chat := []string{ModelTypeChatCompletion}
-	settings := LlamaSlotCache{Path: "/slots"}
+	settings := SlotCache{Path: "/slots"}
 	tests := []struct {
 		name     string
 		types    []string
-		settings LlamaSlotCache
+		settings SlotCache
 		args     []string
 		want     int
 		wantErr  string
@@ -30,7 +30,7 @@ func TestSlotCacheParallelSlots(t *testing.T) {
 		tests = append(tests, struct {
 			name     string
 			types    []string
-			settings LlamaSlotCache
+			settings SlotCache
 			args     []string
 			want     int
 			wantErr  string
@@ -57,8 +57,8 @@ func TestLoadChecksSlotCacheFlagsFromTemplate(t *testing.T) {
 	expectLoadError(t, `
 templates: { base: ["${PORT}", -np, 1, --slot-save-path, /x] }
 providers: { gpu: { type: local } }
-models: { m: { type: chat-completion, provider: gpu, bin: x, template: base, middlewares: [llama-slot-cache] } }
-`, `model "m": middleware "llama-slot-cache": sets --slot-save-path itself`)
+models: { m: { type: chat-completion, provider: gpu, bin: x, template: base, middlewares: [slot-cache] } }
+`, `model "m": middleware "slot-cache": sets --slot-save-path itself`)
 }
 
 func TestLoadNeedsKnownSlotPathOnlyWhenUsed(t *testing.T) {
@@ -68,5 +68,5 @@ func TestLoadNeedsKnownSlotPathOnlyWhenUsed(t *testing.T) {
 	if _, err := loadText(t, localModel("type: chat-completion\nbin: x\nargs: [\"${PORT}\"]")); err != nil {
 		t.Errorf("model without the middleware rejected: %v", err)
 	}
-	expectLoadError(t, localModel("type: chat-completion\nbin: x\nmiddlewares: [llama-slot-cache]\nargs: [\"${PORT}\", -np, 1]"), "user cache folder is unknown")
+	expectLoadError(t, localModel("type: chat-completion\nbin: x\nmiddlewares: [slot-cache]\nargs: [\"${PORT}\", -np, 1]"), "user cache folder is unknown")
 }

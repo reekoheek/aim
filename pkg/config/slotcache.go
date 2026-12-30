@@ -18,7 +18,7 @@ var (
 	unifiedKVFlags = []string{"-kvu", "--kv-unified", "-no-kvu", "--no-kv-unified", "--kv-unified-per-slot"}
 )
 
-func slotCacheParallelSlots(model Model, settings LlamaSlotCache) (int, error) {
+func slotCacheParallelSlots(model Model, settings SlotCache) (int, error) {
 	if !slices.Contains(model.Types, ModelTypeChatCompletion) && !slices.Contains(model.Types, ModelTypeAnthropic) {
 		return 0, fmt.Errorf("needs type %s or %s", ModelTypeChatCompletion, ModelTypeAnthropic)
 	}
@@ -28,7 +28,7 @@ func slotCacheParallelSlots(model Model, settings LlamaSlotCache) (int, error) {
 
 	parallel := defaultParallelSlots
 	for i, arg := range model.Args {
-		flag := llamaServerFlag(arg)
+		flag := serverFlag(arg)
 		switch {
 		case flag == slotSavePathFlag:
 			return 0, fmt.Errorf("sets %s itself, remove %s", slotSavePathFlag, arg)
@@ -48,7 +48,7 @@ func slotCacheParallelSlots(model Model, settings LlamaSlotCache) (int, error) {
 	return slots, nil
 }
 
-func llamaServerFlag(arg string) string {
+func serverFlag(arg string) string {
 	if strings.HasPrefix(arg, "--") {
 		return strings.ReplaceAll(arg, "_", "-")
 	}

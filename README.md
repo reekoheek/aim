@@ -32,7 +32,7 @@ aim:                                   # optional, the values below except cors_
     - http://localhost:3000
 
 middlewares:
-  llama-slot-cache:                    # optional, the values below except path are the defaults
+  slot-cache:                    # optional, the values below except path are the defaults
     path: /var/cache/aim/slots         # default: <user cache dir>/aim/slots
     expiration: 1h                     # 0 = never expire
     max_files: 3                       # 0 = no limit
@@ -78,7 +78,7 @@ models:
     type: [chat-completion, anthropic]
     provider: local-big
     bin: llama-server
-    middlewares: [llama-slot-cache]
+    middlewares: [slot-cache]
     template: [llama, spec-mtp]
     args: [
       "-hf", "byteshape/Qwen3.6-35B-A3B-MTP-GGUF",
@@ -148,7 +148,7 @@ A model on a `local` provider is a server that aim starts on demand. A provider 
 | `env` | none | Environment variables of this server, as `NAME: "value"`. They override aim's own |
 | `health_path` | `/health` | Answers 200 once the server is ready |
 | `start_timeout` | 30 | Seconds to wait until the server is ready, 0 = no limit |
-| `middlewares` | none | `llama-slot-cache`, see below |
+| `middlewares` | none | `slot-cache`, see below |
 
 - Every flag and every value is an item of its own: `"-np"` and `"2"`, not `"-np 2"`.
 - aim sets two environment variables for every server, whatever its `bin`: `HOST` (`127.0.0.1`) and `PORT`. A server that does not read them itself takes them through its arguments, as in `"--port"`, `"${PORT}"`.
@@ -163,7 +163,7 @@ A model on a `local` provider is a server that aim starts on demand. A provider 
 
 llama-server also applies the `[*]` section of `~/.config/llama.cpp/config.ini` (or `$XDG_CONFIG_HOME/llama.cpp/config.ini`, `/etc/llama.cpp/config.ini`) to every run, including the ones aim starts.
 
-#### llama-slot-cache
+#### slot-cache
 
 This middleware keeps llama-server's KV cache per session, in its slots and on disk, so a conversation continues without being computed again after another session or model took its place. It works for chat and messages requests.
 
@@ -268,7 +268,7 @@ curl -X POST http://localhost:8080/v1/messages \
 ```
 
 - `model` is required; the body, the query string and every header (`anthropic-version`, `anthropic-beta`, …) are passed as-is
-- the model needs `type: anthropic`. An external provider gets its `api_key` as `X-Api-Key`; a local llama-server serves the same API itself, with the slot cache when the model uses `llama-slot-cache`
+- the model needs `type: anthropic`. An external provider gets its `api_key` as `X-Api-Key`; a local llama-server serves the same API itself, with the slot cache when the model uses `slot-cache`
 - `count_tokens` starts a local model when needed but takes no slot
 - errors aim writes itself use Anthropic's shape, `{"type":"error","error":{"type":"invalid_request_error" or "api_error","message":"…"}}`; errors from the provider or from a local server (llama-server answers in OpenAI's shape) are passed through unchanged
 
@@ -344,7 +344,7 @@ aim/
 ├── pkg/lane/                       # One running process per lane, swaps and idle stop
 ├── pkg/process/                    # Starting, watching and stopping a server process
 ├── pkg/middleware/                 # Hooks around a local server
-│   └── llamaslotcache/             # llama-slot-cache
+│   └── slotcache/                 # slot-cache
 ├── pkg/provider/                   # Builds the strategy of every model from the config
 ├── pkg/router/                     # HTTP handlers per API
 └── pkg/strategy/                   # How a request is served

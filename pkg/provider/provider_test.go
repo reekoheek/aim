@@ -233,13 +233,13 @@ func TestLocalProviderIdleTimeout(t *testing.T) {
 
 func TestLocalModelWithSlotCache(t *testing.T) {
 	model := fakeModel(t, "gpu", config.ModelTypeChatCompletion, config.ModelTypeSystemOne)
-	model.Middlewares = []string{config.MiddlewareLlamaSlotCache}
+	model.Middlewares = []string{config.MiddlewareSlotCache}
 	model.ParallelSlots = 2
 	dir := t.TempDir()
 	resolver := New(&config.Config{
-		LlamaSlotCache: config.LlamaSlotCache{Path: dir, Expiration: time.Hour, MaxFiles: 3},
-		Providers:      map[string]config.Provider{"gpu": {Type: config.ProviderTypeLocal}},
-		Models:         map[string]config.Model{"m": model},
+		SlotCache: config.SlotCache{Path: dir, Expiration: time.Hour, MaxFiles: 3},
+		Providers: map[string]config.Provider{"gpu": {Type: config.ProviderTypeLocal}},
+		Models:    map[string]config.Model{"m": model},
 	}, newTestSupervisor(t), testLogger)
 
 	for _, step := range []struct {

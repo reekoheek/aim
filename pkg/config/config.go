@@ -31,7 +31,7 @@ const (
 	ProviderTypeLlamaCpp  = "llama.cpp"
 )
 
-const MiddlewareLlamaSlotCache = "llama-slot-cache"
+const MiddlewareSlotCache = "slot-cache"
 
 const (
 	defaultHost           = "0.0.0.0"
@@ -64,10 +64,10 @@ var defaultBaseURLs = map[string]string{
 }
 
 type Config struct {
-	Aim            Aim
-	LlamaSlotCache LlamaSlotCache
-	Providers      map[string]Provider
-	Models         map[string]Model
+	Aim       Aim
+	SlotCache SlotCache
+	Providers map[string]Provider
+	Models    map[string]Model
 }
 
 type Aim struct {
@@ -77,7 +77,7 @@ type Aim struct {
 	CORSOrigins []string
 }
 
-type LlamaSlotCache struct {
+type SlotCache struct {
 	Path       string
 	Expiration time.Duration
 	MaxFiles   int
@@ -129,10 +129,10 @@ type aimDocument struct {
 }
 
 type middlewaresDocument struct {
-	LlamaSlotCache llamaSlotCacheDocument `yaml:"llama-slot-cache"`
+	SlotCache slotCacheDocument `yaml:"slot-cache"`
 }
 
-type llamaSlotCacheDocument struct {
+type slotCacheDocument struct {
 	Path       string    `yaml:"path"`
 	Expiration *duration `yaml:"expiration"`
 	MaxFiles   *int      `yaml:"max_files"`
@@ -184,15 +184,15 @@ func (d document) resolve() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	slotCache, err := d.Middlewares.LlamaSlotCache.resolve()
+	slotCache, err := d.Middlewares.SlotCache.resolve()
 	if err != nil {
 		return nil, err
 	}
 	cfg := &Config{
-		Aim:            aim,
-		LlamaSlotCache: slotCache,
-		Providers:      make(map[string]Provider, len(d.Providers)),
-		Models:         make(map[string]Model, len(d.Models)),
+		Aim:       aim,
+		SlotCache: slotCache,
+		Providers: make(map[string]Provider, len(d.Providers)),
+		Models:    make(map[string]Model, len(d.Models)),
 	}
 	for _, name := range sortedKeys(d.Providers) {
 		provider, err := d.Providers[name].resolve(aim.IdleTimeout)
@@ -234,8 +234,8 @@ func (a aimDocument) resolve() (Aim, error) {
 	}, nil
 }
 
-func (c llamaSlotCacheDocument) resolve() (LlamaSlotCache, error) {
-	resolved := LlamaSlotCache{
+func (c slotCacheDocument) resolve() (SlotCache, error) {
+	resolved := SlotCache{
 		Path:       cmp.Or(c.Path, defaultSlotPath()),
 		Expiration: defaultSlotExpiration,
 		MaxFiles:   defaultSlotMaxFiles,
@@ -247,10 +247,10 @@ func (c llamaSlotCacheDocument) resolve() (LlamaSlotCache, error) {
 		resolved.MaxFiles = *c.MaxFiles
 	}
 	if resolved.Expiration < 0 {
-		return LlamaSlotCache{}, fmt.Errorf("middleware %q: expiration must be >= 0", MiddlewareLlamaSlotCache)
+		return SlotCache{}, fmt.Errorf("middleware %q: expiration must be >= 0", MiddlewareSlotCache)
 	}
 	if resolved.MaxFiles < 0 {
-		return LlamaSlotCache{}, fmt.Errorf("middleware %q: max_files must be >= 0", MiddlewareLlamaSlotCache)
+		return SlotCache{}, fmt.Errorf("middleware %q: max_files must be >= 0", MiddlewareSlotCache)
 	}
 	return resolved, nil
 }
@@ -404,16 +404,16 @@ func (d document) resolveLocalModel(cfg *Config, selector string, model Model) (
 	model.HealthPath = healthPath
 	model.StartTimeout = startTimeout
 	model.Middlewares = m.Middlewares
-	return withMiddlewareSettings(model, cfg.LlamaSlotCache)
+	return withMiddlewareSettings(model, cfg.SlotCache)
 }
 
-func withMiddlewareSettings(model Model, slotCache LlamaSlotCache) (Model, error) {
+func withMiddlewareSettings(model Model, slotCache SlotCache) (Model, error) {
 	if err := rejectDuplicates("middleware", model.Middlewares); err != nil {
 		return Model{}, err
 	}
 	for _, name := range model.Middlewares {
-		if name != MiddlewareLlamaSlotCache {
-			return Model{}, fmt.Errorf("middleware %q not found, use %s", name, MiddlewareLlamaSlotCache)
+		if name != MiddlewareSlotCache {
+			return Model{}, fmt.Errorf("middleware %q not found, use %s", name, MiddlewareSlotCache)
 		}
 		slots, err := slotCacheParallelSlots(model, slotCache)
 		if err != nil {

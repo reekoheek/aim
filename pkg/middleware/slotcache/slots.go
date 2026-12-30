@@ -1,4 +1,4 @@
-package llamaslotcache
+package slotcache
 
 import (
 	"bytes"
@@ -32,7 +32,7 @@ const (
 	slotPruneReasonLimit  = "over limit"
 )
 
-var errServerExited = errors.New("llama.cpp server has exited")
+var errServerExited = errors.New("server has exited")
 
 var slotClient = &http.Client{Timeout: time.Minute}
 

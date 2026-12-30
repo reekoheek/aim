@@ -12,7 +12,7 @@ import (
 
 	"github.com/reekoheek/aim/pkg/lane"
 	"github.com/reekoheek/aim/pkg/middleware"
-	"github.com/reekoheek/aim/pkg/middleware/llamaslotcache"
+	"github.com/reekoheek/aim/pkg/middleware/slotcache"
 	"github.com/reekoheek/aim/pkg/strategy"
 )
 
@@ -164,9 +164,9 @@ func TestHandleSwapsModelsOnSamePort(t *testing.T) {
 
 func TestSlotIsSavedBeforeProcessStops(t *testing.T) {
 	spec := newFakeSpec(t, "m")
-	settings := llamaslotcache.Settings{Dir: t.TempDir(), Expiration: time.Hour}
+	settings := slotcache.Settings{Dir: t.TempDir(), Expiration: time.Hour}
 	spec.Middlewares = []middleware.Factory{func() middleware.Middleware {
-		return llamaslotcache.New(spec.Selector, 1, settings, testLogger)
+		return slotcache.New(spec.Selector, 1, settings, testLogger)
 	}}
 	supervisor := newTestSupervisor(t)
 

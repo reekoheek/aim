@@ -17,7 +17,7 @@ import (
 	"github.com/reekoheek/aim/internal/logger"
 	"github.com/reekoheek/aim/pkg/config"
 	"github.com/reekoheek/aim/pkg/lane"
-	"github.com/reekoheek/aim/pkg/middleware/llamaslotcache"
+	"github.com/reekoheek/aim/pkg/middleware/slotcache"
 	"github.com/reekoheek/aim/pkg/provider"
 	"github.com/reekoheek/aim/pkg/router/chatcompletion"
 	"github.com/reekoheek/aim/pkg/router/images"
@@ -113,14 +113,14 @@ func serve(cfgFile string) error {
 
 	slotPruneCtx, stopSlotPrune := context.WithCancel(context.Background())
 	defer stopSlotPrune()
-	if cfg.UsesMiddleware(config.MiddlewareLlamaSlotCache) {
+	if cfg.UsesMiddleware(config.MiddlewareSlotCache) {
 		settings := provider.SlotCacheSettings(cfg)
 		l.Info("slot cache limits",
 			slog.String("dir", settings.Dir),
 			logger.Seconds("expiration", settings.Expiration),
 			slog.Int("max_files", settings.MaxFiles),
 		)
-		go llamaslotcache.Prune(slotPruneCtx, settings, l)
+		go slotcache.Prune(slotPruneCtx, settings, l)
 	}
 
 	sigCh := make(chan os.Signal, 1)
