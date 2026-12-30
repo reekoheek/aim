@@ -178,3 +178,15 @@ func TestSlotIsSavedBeforeProcessStops(t *testing.T) {
 
 	expectRecorded(t, strategy.ChatCompletionsPath, "save 0", fakeInterruptRecord)
 }
+
+func TestHandleWritesErrorsWithRequestErrorWriter(t *testing.T) {
+	spec := newFakeSpec(t, "m")
+	spec.Bin = filepath.Join("missing", "fake-server")
+	recorder := httptest.NewRecorder()
+
+	NewStrategy(spec, strategy.MessagesPath, newTestSupervisor(t), testLogger).Handle(context.Background(), recorder, &strategy.Request{Body: []byte(`{}`), Errors: strategy.AnthropicErrors{}})
+
+	if want := `{"type":"error","error":{"type":"api_error"`; !strings.HasPrefix(recorder.Body.String(), want) {
+		t.Errorf("body %s, want starting with %s", recorder.Body, want)
+	}
+}

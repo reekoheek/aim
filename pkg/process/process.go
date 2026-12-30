@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,16 +29,15 @@ const (
 )
 
 type Spec struct {
-	Name          string
-	Selector      string
-	Bin           string
-	Host          string
-	Port          int
-	Args          []string
-	HealthPath    string
-	StartTimeout  time.Duration
-	StopTimeout   time.Duration
-	MutedLogLines []string
+	Name         string
+	Selector     string
+	Bin          string
+	Host         string
+	Port         int
+	Args         []string
+	HealthPath   string
+	StartTimeout time.Duration
+	StopTimeout  time.Duration
 }
 
 type Process struct {
@@ -131,16 +129,8 @@ func (p *Process) logLines(output io.Reader) {
 		if err != nil {
 			return
 		}
-		if text := string(line); !p.isMuted(text) {
-			p.logger.Info(p.spec.Selector, slog.String("msg", text))
-		}
+		p.logger.Info(p.spec.Selector, slog.String("msg", string(line)))
 	}
-}
-
-func (p *Process) isMuted(line string) bool {
-	return slices.ContainsFunc(p.spec.MutedLogLines, func(muted string) bool {
-		return strings.Contains(line, muted)
-	})
 }
 
 func (p *Process) abortStart(err error, done <-chan struct{}) error {
@@ -232,25 +222,4 @@ func (p *Process) Done() <-chan struct{} {
 
 func (p *Process) URL() string {
 	return fmt.Sprintf("http://%s:%d", p.spec.Host, p.spec.Port)
-}
-
-func FlagArgs(flags map[string]any) []string {
-	names := make([]string, 0, len(flags))
-	for name := range flags {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-
-	var args []string
-	for _, name := range names {
-		switch value := flags[name].(type) {
-		case bool:
-			if value {
-				args = append(args, name)
-			}
-		default:
-			args = append(args, name, fmt.Sprint(value))
-		}
-	}
-	return args
 }

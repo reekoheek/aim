@@ -18,13 +18,12 @@ import (
 	"github.com/reekoheek/aim/pkg/config"
 	"github.com/reekoheek/aim/pkg/lane"
 	"github.com/reekoheek/aim/pkg/middleware/llamaslotcache"
+	"github.com/reekoheek/aim/pkg/provider"
 	"github.com/reekoheek/aim/pkg/router/chatcompletion"
 	"github.com/reekoheek/aim/pkg/router/images"
 	"github.com/reekoheek/aim/pkg/router/messages"
 	"github.com/reekoheek/aim/pkg/router/systemone"
 	"github.com/reekoheek/aim/pkg/strategy"
-	"github.com/reekoheek/aim/pkg/strategy/legacy"
-	"github.com/reekoheek/aim/pkg/strategy/llamaserver"
 )
 
 type serveFunc func(cfgFile string) error
@@ -80,13 +79,12 @@ func serve(cfgFile string) error {
 	}
 
 	supervisor := lane.NewSupervisor(l)
-	resolver := legacy.NewResolver(cfg, supervisor, l)
+	resolver := provider.New(cfg, supervisor, l)
 	chatCompletionRouter := chatcompletion.New(resolver, l)
 	systemOneRouter := systemone.New(resolver, l)
 	messagesRouter := messages.New(resolver, l)
 	imagesRouter := images.New(resolver, l)
-	serverCfg := cfg.DefaultServer()
-	addr := fmt.Sprintf("%s:%d", serverCfg.Host, serverCfg.Port)
+	addr := fmt.Sprintf("%s:%d", cfg.Aim.Host, cfg.Aim.Port)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc(http.MethodPost+" "+strategy.ChatCompletionsPath, chatCompletionRouter.Handler)
@@ -98,7 +96,7 @@ func serve(cfgFile string) error {
 
 	server := &http.Server{
 		Addr:    addr,
-		Handler: cors.New(serverCfg.CORSOrigins, mux),
+		Handler: cors.New(cfg.Aim.CORSOrigins, mux),
 	}
 
 	l.Info("starting server",
@@ -106,8 +104,8 @@ func serve(cfgFile string) error {
 		slog.String("config", cfgPath),
 	)
 
-	if len(serverCfg.CORSOrigins) > 0 {
-		l.Info("cors enabled", slog.Any("origins", serverCfg.CORSOrigins))
+	if len(cfg.Aim.CORSOrigins) > 0 {
+		l.Info("cors enabled", slog.Any("origins", cfg.Aim.CORSOrigins))
 	}
 
 	absPath, _ := filepath.Abs(cfgPath)
@@ -115,13 +113,14 @@ func serve(cfgFile string) error {
 
 	slotPruneCtx, stopSlotPrune := context.WithCancel(context.Background())
 	defer stopSlotPrune()
-	if serverCfg.SaveSlotPath != "" {
+	if cfg.UsesMiddleware(config.MiddlewareLlamaSlotCache) {
+		settings := provider.SlotCacheSettings(cfg)
 		l.Info("slot cache limits",
-			slog.String("dir", serverCfg.SaveSlotPath),
-			logger.Seconds("expiration", serverCfg.SlotExpiration),
-			slog.Int("max_files", serverCfg.SlotMaxFiles),
+			slog.String("dir", settings.Dir),
+			logger.Seconds("expiration", settings.Expiration),
+			slog.Int("max_files", settings.MaxFiles),
 		)
-		go llamaslotcache.Prune(slotPruneCtx, llamaserver.SlotCacheSettings(serverCfg), l)
+		go llamaslotcache.Prune(slotPruneCtx, settings, l)
 	}
 
 	sigCh := make(chan os.Signal, 1)

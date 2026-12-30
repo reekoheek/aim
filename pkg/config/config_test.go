@@ -1,7 +1,6 @@
 package config
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -10,1503 +9,446 @@ import (
 	"time"
 )
 
-func writeConfig(t *testing.T, content string) string {
+const exampleConfig = `
+aim: { host: 0.0.0.0, port: 8080, idle_timeout: 300, cors_origins: ['*'] }
+middlewares:
+  llama-slot-cache: { path: /var/cache/aim/slots, expiration: 1h, max_files: 8 }
+templates:
+  llama: [--host, "{host}", --port, "{port}", -ngl, 999]
+  spec-mtp: [--spec-type, draft-mtp, --spec-draft-n-max, 3]
+providers:
+  local-big: { type: local }
+  local-small: { type: local, idle_timeout: 0 }
+  openai: { type: openai, api_key: sk-xxx }
+models:
+  qwen4-35b:
+    type: [chat-completion, anthropic]
+    provider: local-big
+    bin: llama-server
+    middlewares: [llama-slot-cache]
+    template: [llama, spec-mtp]
+    args: [-hf, org/repo, -np, 2, -c, 256000]
+  flux-schnell:
+    type: image
+    provider: local-big
+    bin: sd-server
+    health_path: /v1/models
+    args: [--listen-ip, "{host}", --listen-port, "{port}", --diffusion-model, /models/flux.gguf]
+  loom-glimmer:
+    type: chat-completion
+    provider: local-big
+    model: muse-glimmer-1.5
+    bin: loom-serve
+    port: 8090
+    start_timeout: 120
+    args: [--model=/path/glimmer.json, "--listen={host}:{port}"]
+  openai/gpt-4: { type: chat-completion, provider: openai, model: gpt-4 }
+`
+
+func loadText(t *testing.T, text string) (*Config, error) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), ".aim.yaml")
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	return path
+	return Load(path)
 }
 
-func TestLlamaCppFlagsOverlay(t *testing.T) {
-	tests := []struct {
-		name string
-		base LlamaCppFlags
-		top  LlamaCppFlags
-		want LlamaCppFlags
-	}{
-		{
-			name: "empty top keeps base",
-			base: LlamaCppFlags{Args: map[string]any{"-ngl": 999}},
-			top:  LlamaCppFlags{},
-			want: LlamaCppFlags{Args: map[string]any{"-ngl": 999}},
-		},
-		{
-			name: "top wins and adds",
-			base: LlamaCppFlags{Port: 1, Args: map[string]any{"--temp": 0.6, "-b": 2048}},
-			top:  LlamaCppFlags{Port: 2, Inherit: "default", Args: map[string]any{"--temp": 0.4, "-hf": "org/repo"}},
-			want: LlamaCppFlags{Port: 2, Inherit: "default", Args: map[string]any{"--temp": 0.4, "-b": 2048, "-hf": "org/repo"}},
-		},
-		{
-			name: "false in top overrides true in base",
-			base: LlamaCppFlags{Args: map[string]any{"--mlock": true}},
-			top:  LlamaCppFlags{Args: map[string]any{"--mlock": false}},
-			want: LlamaCppFlags{Args: map[string]any{"--mlock": false}},
-		},
+func expectLoadError(t *testing.T, text string, wants ...string) {
+	t.Helper()
+	_, err := loadText(t, text)
+	if err == nil {
+		t.Fatalf("config accepted, want error containing %q", wants)
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := tt.base.overlay(tt.top)
-			if !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("got %+v, want %+v", got, tt.want)
-			}
-		})
+	for _, want := range wants {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q, want containing %q", err, want)
+		}
 	}
 }
 
-func TestLoad(t *testing.T) {
-	tests := []struct {
-		name    string
-		yaml    string
-		wantErr bool
-	}{
-		{
-			name: "empty file",
-			yaml: "",
-		},
-		{
-			name: "chat-completion config",
-			yaml: `
-models:
-  remote/m:
-    type: chat-completion
-    provider: p
-    model: m
-providers:
-  p:
-    base_url: http://p:8080
-    api_key: sk-x
-server:
-  host: 127.0.0.1
-  port: 8081
-`,
-		},
-		{
-			name: "slots and ctx ignored on chat-completion model",
-			yaml: `
-models:
-  remote/m:
-    type: chat-completion
-    provider: p
-    model: m
-    slots: -1
-    ctx: -1
-providers:
-  p:
-    base_url: http://p:8080
-`,
-		},
-		{
-			name: "slot_expiration not a duration",
-			yaml: `
-server:
-  slot_expiration: 1d
-`,
-			wantErr: true,
-		},
-		{
-			name: "removed inference_delay setting",
-			yaml: `
-server:
-  inference_delay: 1s
-`,
-			wantErr: true,
-		},
-		{
-			name: "unknown top-level key",
-			yaml: `
-unknown: 1
-`,
-			wantErr: true,
-		},
-		{
-			name: "aim setting with wrong type",
-			yaml: `
-templates:
-  default:
-    port: lots
-`,
-			wantErr: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			_, err := Load(writeConfig(t, tt.yaml))
-			if (err != nil) != tt.wantErr {
-				t.Errorf("got error %v, wantErr %v", err, tt.wantErr)
-			}
-		})
-	}
+func localModel(settings string) string {
+	return "providers: { gpu: { type: local } }\nmodels:\n  m:\n    provider: gpu\n    " + strings.ReplaceAll(settings, "\n", "\n    ") + "\n"
 }
 
-func TestLoadLlamaServerEntry(t *testing.T) {
-	tests := []struct {
-		name     string
-		yaml     string
-		selector string
-		want     *LlamaCppEntry
-		wantErr  bool
-	}{
-		{
-			name: "template flags merged with model flags winning",
-			yaml: `
-templates:
-  default:
-    -ngl: 999
-    -fa: on
-    --jinja: true
-    --mlock: true
-    --temp: 0.6
-models:
-  m:
-    type: llama-server
-    flags:
-      inherit: default
-      -hf: org/repo:Q4_K_M
-      --mlock: false
-      --temp: 0.4
-      --top-k: -1
-`,
-			selector: "m",
-			want: &LlamaCppEntry{
-				Lane:         DefaultLane,
-				Bin:          "llama-server",
-				Port:         portFromSelector("m"),
-				StartTimeout: 30 * time.Second,
-				StopTimeout:  30 * time.Second,
-				Slots:        1,
-				Flags: map[string]any{
-					"-ngl":    999,
-					"-fa":     "on",
-					"--jinja": true,
-					"--mlock": false,
-					"--temp":  0.4,
-					"-hf":     "org/repo:Q4_K_M",
-					"--top-k": -1,
+func TestLoadExample(t *testing.T) {
+	want := &Config{
+		Aim:            Aim{Host: "0.0.0.0", Port: 8080, IdleTimeout: 5 * time.Minute, CORSOrigins: []string{"*"}},
+		LlamaSlotCache: LlamaSlotCache{Path: "/var/cache/aim/slots", Expiration: time.Hour, MaxFiles: 8},
+		Providers: map[string]Provider{
+			"local-big":   {Type: ProviderTypeLocal, IdleTimeout: 5 * time.Minute},
+			"local-small": {Type: ProviderTypeLocal},
+			"openai":      {Type: ProviderTypeOpenAI, BaseURL: "https://api.openai.com/v1", APIKey: "sk-xxx"},
+		},
+		Models: map[string]Model{
+			"qwen4-35b": {
+				Types:    []string{ModelTypeChatCompletion, ModelTypeAnthropic},
+				Provider: "local-big",
+				Bin:      "llama-server",
+				Args: []string{
+					"--host", "{host}", "--port", "{port}", "-ngl", "999",
+					"--spec-type", "draft-mtp", "--spec-draft-n-max", "3",
+					"-hf", "org/repo", "-np", "2", "-c", "256000",
 				},
+				Port:          48008,
+				HealthPath:    "/health",
+				StartTimeout:  30 * time.Second,
+				Middlewares:   []string{MiddlewareLlamaSlotCache},
+				ParallelSlots: 2,
 			},
-		},
-		{
-			name: "model override does not leak into template shared by another model",
-			yaml: `
-templates:
-  default:
-    --temp: 0.6
-models:
-  a:
-    type: llama-server
-    flags:
-      inherit: default
-      --temp: 0.1
-  b:
-    type: llama-server
-    flags:
-      inherit: default
-`,
-			selector: "b",
-			want: &LlamaCppEntry{
-				Lane:         DefaultLane,
-				Bin:          "llama-server",
-				Port:         portFromSelector("b"),
-				StartTimeout: 30 * time.Second,
-				StopTimeout:  30 * time.Second,
-				Slots:        1,
-				Flags:        map[string]any{"--temp": 0.6},
-			},
-		},
-		{
-			name: "stop_timeout is read by aim, not passed as flags",
-			yaml: `
-templates:
-  default:
-    --temp: 0.6
-models:
-  m:
-    type: llama-server
-    stop_timeout: 30
-    flags:
-      inherit: default
-      port: 12345
-      url: http://127.0.0.1:12345
-      -b: 512
-`,
-			selector: "m",
-			want: &LlamaCppEntry{
-				Lane:         DefaultLane,
-				Bin:          "llama-server",
-				URL:          "http://127.0.0.1:12345",
-				Port:         12345,
-				StartTimeout: 30 * time.Second,
-				StopTimeout:  30 * time.Second,
-				Slots:        1,
-				Flags:        map[string]any{"--temp": 0.6, "-b": 512},
-			},
-		},
-		{
-			name: "start_timeout read by aim in seconds",
-			yaml: `
-models:
-  m:
-    type: llama-server
-    start_timeout: 120
-`,
-			selector: "m",
-			want: &LlamaCppEntry{
-				Lane:         DefaultLane,
-				Bin:          "llama-server",
-				Port:         portFromSelector("m"),
-				StartTimeout: 120 * time.Second,
-				StopTimeout:  30 * time.Second,
-				Slots:        1,
-			},
-		},
-		{
-			name: "zero start_timeout waits without limit",
-			yaml: `
-models:
-  m:
-    type: llama-server
-    start_timeout: 0
-`,
-			selector: "m",
-			want: &LlamaCppEntry{
-				Lane:        DefaultLane,
-				Bin:         "llama-server",
-				Port:        portFromSelector("m"),
-				StopTimeout: 30 * time.Second,
-				Slots:       1,
-			},
-		},
-		{
-			name: "model url wins over flags url",
-			yaml: `
-models:
-  m:
-    type: llama-server
-    url: http://model-level:1
-    flags:
-      url: http://flag-level:2
-`,
-			selector: "m",
-			want: &LlamaCppEntry{
-				Lane:         DefaultLane,
-				Bin:          "llama-server",
-				URL:          "http://model-level:1",
-				Port:         portFromSelector("m"),
-				StartTimeout: 30 * time.Second,
-				StopTimeout:  30 * time.Second,
-				Slots:        1,
-			},
-		},
-		{
-			name: "model without flags still gets an entry",
-			yaml: `
-models:
-  m:
-    type: llama-server
-    bin: /opt/llama/llama-server
-`,
-			selector: "m",
-			want: &LlamaCppEntry{
-				Lane:         DefaultLane,
-				Bin:          "/opt/llama/llama-server",
-				Port:         portFromSelector("m"),
-				StartTimeout: 30 * time.Second,
-				StopTimeout:  30 * time.Second,
-				Slots:        1,
-			},
-		},
-		{
-			name: "slots read by aim, not passed as flags",
-			yaml: `
-models:
-  m:
-    type: llama-server
-    slots: 3
-    flags:
-      -b: 512
-`,
-			selector: "m",
-			want: &LlamaCppEntry{
-				Lane:         DefaultLane,
-				Bin:          "llama-server",
-				Port:         portFromSelector("m"),
-				StartTimeout: 30 * time.Second,
-				StopTimeout:  30 * time.Second,
-				Slots:        3,
-				Flags:        map[string]any{"-b": 512},
-			},
-		},
-		{
-			name: "ctx read by aim as context per slot",
-			yaml: `
-models:
-  m:
-    type: llama-server
-    slots: 2
-    ctx: 64000
-`,
-			selector: "m",
-			want: &LlamaCppEntry{
-				Lane:         DefaultLane,
-				Bin:          "llama-server",
-				Port:         portFromSelector("m"),
-				StartTimeout: 30 * time.Second,
-				StopTimeout:  30 * time.Second,
-				Slots:        2,
-				Ctx:          64000,
-			},
-		},
-		{
-			name: "zero slots kept to turn the slot cache off",
-			yaml: `
-models:
-  m:
-    type: llama-server
-    slots: 0
-`,
-			selector: "m",
-			want: &LlamaCppEntry{
-				Lane:         DefaultLane,
-				Bin:          "llama-server",
-				Port:         portFromSelector("m"),
-				StartTimeout: 30 * time.Second,
-				StopTimeout:  30 * time.Second,
-				Slots:        0,
-			},
-		},
-		{
-			name: "lane read by aim to group models that swap",
-			yaml: `
-models:
-  m:
-    type: llama-server
-    lane: gpu
-`,
-			selector: "m",
-			want: &LlamaCppEntry{
-				Lane:         "gpu",
-				Bin:          "llama-server",
-				Port:         portFromSelector("m"),
-				StartTimeout: 30 * time.Second,
-				StopTimeout:  30 * time.Second,
-				Slots:        1,
-			},
-		},
-		{
-			name: "unknown template",
-			yaml: `
-models:
-  m:
-    type: llama-server
-    flags:
-      inherit: missing
-`,
-			selector: "m",
-			wantErr:  true,
-		},
-		{
-			name: "flag without dash",
-			yaml: `
-models:
-  m:
-    type: llama-server
-    flags:
-      temp: 0.6
-`,
-			selector: "m",
-			wantErr:  true,
-		},
-		{
-			name: "flag without dash in inherited template",
-			yaml: `
-templates:
-  default:
-    ngl: 999
-models:
-  m:
-    type: llama-server
-    flags:
-      inherit: default
-`,
-			selector: "m",
-			wantErr:  true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			cfg, err := Load(writeConfig(t, tt.yaml))
-			if tt.wantErr {
-				if err == nil {
-					t.Fatal("expected error, got nil")
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("Load: %v", err)
-			}
-			got, err := cfg.GetLlamaCppEntry(tt.selector)
-			if err != nil {
-				t.Fatalf("GetLlamaCppEntry: %v", err)
-			}
-			if !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("got %+v, want %+v", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestLoadRejectsInvalidLlamaServerSettings(t *testing.T) {
-	tests := []struct {
-		name    string
-		yaml    string
-		wantErr string
-	}{
-		{
-			name: "lane on a model that runs no local process",
-			yaml: `
-providers:
-  p:
-    base_url: http://localhost
-models:
-  m:
-    type: chat-completion
-    provider: p
-    model: x
-    lane: gpu
-`,
-			wantErr: `model "m": lane is only for types llama-server and sd-server`,
-		},
-		{
-			name: "start_timeout on a model that runs no local process",
-			yaml: `
-providers:
-  p:
-    base_url: http://localhost
-models:
-  m:
-    type: chat-completion
-    provider: p
-    model: x
-    start_timeout: 60
-`,
-			wantErr: `model "m": start_timeout is only for types llama-server and sd-server`,
-		},
-		{
-			name: "negative start_timeout",
-			yaml: `
-models:
-  m:
-    type: llama-server
-    start_timeout: -1
-`,
-			wantErr: `model "m": start_timeout must be >= 0`,
-		},
-		{
-			name: "negative slots",
-			yaml: `
-models:
-  m:
-    type: llama-server
-    slots: -1
-`,
-			wantErr: `model "m": slots must be >= 0`,
-		},
-		{
-			name: "slots not a number",
-			yaml: `
-models:
-  m:
-    type: llama-server
-    slots: many
-`,
-			wantErr: "cannot unmarshal",
-		},
-		{
-			name: "zero ctx",
-			yaml: `
-models:
-  m:
-    type: llama-server
-    ctx: 0
-`,
-			wantErr: `model "m": ctx must be > 0`,
-		},
-		{
-			name: "negative ctx",
-			yaml: `
-models:
-  m:
-    type: llama-server
-    ctx: -4096
-`,
-			wantErr: `model "m": ctx must be > 0`,
-		},
-		{
-			name: "context size flag in inherited template",
-			yaml: `
-templates:
-  default:
-    -c: 128000
-models:
-  m:
-    type: llama-server
-    flags:
-      inherit: default
-`,
-			wantErr: `model "m": flag -c is set by aim from ctx`,
-		},
-		{
-			name: "per-slot context flag",
-			yaml: `
-models:
-  m:
-    type: llama-server
-    flags:
-      --kv-unified-per-slot: 64000
-`,
-			wantErr: `model "m": flag --kv-unified-per-slot is replaced by ctx`,
-		},
-		{
-			name: "unified KV flag",
-			yaml: `
-models:
-  m:
-    type: llama-server
-    flags:
-      --kv-unified: true
-`,
-			wantErr: `model "m": flag --kv-unified is not supported`,
-		},
-		{
-			name: "short slot count flag",
-			yaml: `
-models:
-  m:
-    type: llama-server
-    flags:
-      -np: 2
-`,
-			wantErr: `model "m": flag -np is set by aim from slots`,
-		},
-		{
-			name: "long slot count flag",
-			yaml: `
-models:
-  m:
-    type: llama-server
-    flags:
-      --parallel: 2
-`,
-			wantErr: `model "m": flag --parallel is set by aim from slots`,
-		},
-		{
-			name: "slot count flag in inherited template",
-			yaml: `
-templates:
-  default:
-    -np: 1
-models:
-  m:
-    type: llama-server
-    flags:
-      inherit: default
-`,
-			wantErr: `model "m": flag -np is set by aim from slots`,
-		},
-		{
-			name: "aim flag set to false",
-			yaml: `
-models:
-  m:
-    type: llama-server
-    flags:
-      --offline: false
-`,
-			wantErr: `model "m": flag --offline is set by aim`,
-		},
-		{
-			name: "aim flag in inherited template",
-			yaml: `
-templates:
-  default:
-    --port: 9000
-models:
-  m:
-    type: llama-server
-    flags:
-      inherit: default
-`,
-			wantErr: `model "m": flag --port is set by aim`,
-		},
-		{
-			name: "first flag set by aim reported by name",
-			yaml: `
-models:
-  m:
-    type: llama-server
-    flags:
-      --webui: true
-      --host: 0.0.0.0
-`,
-			wantErr: `model "m": flag --host is set by aim`,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			_, err := Load(writeConfig(t, tt.yaml))
-			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
-				t.Errorf("got error %v, want containing %q", err, tt.wantErr)
-			}
-		})
-	}
-}
-
-func TestLoadRejectsEveryReservedFlag(t *testing.T) {
-	for _, group := range reservedFlagGroups {
-		for _, flag := range group.names {
-			t.Run(flag, func(t *testing.T) {
-				yaml := fmt.Sprintf("models:\n  m:\n    type: llama-server\n    flags:\n      %s: true\n", flag)
-				_, err := Load(writeConfig(t, yaml))
-				want := fmt.Sprintf(`model "m": flag %s %s`, flag, group.reason)
-				if err == nil || err.Error() != want {
-					t.Errorf("got error %v, want %q", err, want)
-				}
-			})
-		}
-	}
-}
-
-func TestLoadSDServerEntry(t *testing.T) {
-	tests := []struct {
-		name     string
-		yaml     string
-		selector string
-		want     *SDCppEntry
-	}{
-		{
-			name: "defaults with diffusion model",
-			yaml: `
-models:
-  flux:
-    type: sd-server
-    flags:
-      --diffusion-model: /models/flux.gguf
-      --offload-to-cpu: true
-`,
-			selector: "flux",
-			want: &SDCppEntry{
-				Lane:         DefaultLane,
+			"flux-schnell": {
+				Types:        []string{ModelTypeImage},
+				Provider:     "local-big",
 				Bin:          "sd-server",
-				Port:         portFromSelector("flux"),
+				Args:         []string{"--listen-ip", "{host}", "--listen-port", "{port}", "--diffusion-model", "/models/flux.gguf"},
+				Port:         16411,
+				HealthPath:   "/v1/models",
 				StartTimeout: 30 * time.Second,
-				StopTimeout:  30 * time.Second,
-				Flags:        map[string]any{"--diffusion-model": "/models/flux.gguf", "--offload-to-cpu": true},
 			},
-		},
-		{
-			name: "settings next to flags and model flag from template",
-			yaml: `
-templates:
-  sd:
-    -m: /models/sd15.safetensors
-    --color: true
-models:
-  sd15:
-    type: sd-server
-    bin: /opt/sd/sd-server
-    lane: gpu
-    start_timeout: 300
-    stop_timeout: 10
-    flags:
-      inherit: sd
-      port: 23456
-      --serve-html-path: /srv/ui.html
-`,
-			selector: "sd15",
-			want: &SDCppEntry{
-				Lane:         "gpu",
-				Bin:          "/opt/sd/sd-server",
-				Port:         23456,
-				StartTimeout: 300 * time.Second,
-				StopTimeout:  10 * time.Second,
-				Flags:        map[string]any{"-m": "/models/sd15.safetensors", "--color": true, "--serve-html-path": "/srv/ui.html"},
+			"loom-glimmer": {
+				Types:        []string{ModelTypeChatCompletion},
+				Provider:     "local-big",
+				Model:        "muse-glimmer-1.5",
+				Bin:          "loom-serve",
+				Args:         []string{"--model=/path/glimmer.json", "--listen={host}:{port}"},
+				Port:         8090,
+				HealthPath:   "/health",
+				StartTimeout: 2 * time.Minute,
 			},
-		},
-		{
-			name: "llama-server flags set by aim are free on sd-server",
-			yaml: `
-models:
-  m:
-    type: sd-server
-    flags:
-      --model: /models/m.gguf
-      --host: 0.0.0.0
-`,
-			selector: "m",
-			want: &SDCppEntry{
-				Lane:         DefaultLane,
-				Bin:          "sd-server",
-				Port:         portFromSelector("m"),
-				StartTimeout: 30 * time.Second,
-				StopTimeout:  30 * time.Second,
-				Flags:        map[string]any{"--model": "/models/m.gguf", "--host": "0.0.0.0"},
-			},
+			"openai/gpt-4": {Types: []string{ModelTypeChatCompletion}, Provider: "openai", Model: "gpt-4"},
 		},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			cfg, err := Load(writeConfig(t, tt.yaml))
-			if err != nil {
-				t.Fatalf("Load: %v", err)
-			}
-			got, err := cfg.GetSDCppEntry(tt.selector)
-			if err != nil {
-				t.Fatalf("GetSDCppEntry: %v", err)
-			}
-			if !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("got %+v, want %+v", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestLoadRejectsInvalidSDServerSettings(t *testing.T) {
-	tests := []struct {
-		name    string
-		yaml    string
-		wantErr string
-	}{
-		{
-			name: "slots",
-			yaml: `
-models:
-  m:
-    type: sd-server
-    slots: 2
-    flags:
-      -m: /models/m.gguf
-`,
-			wantErr: `model "m": slots is only for type llama-server`,
-		},
-		{
-			name: "ctx",
-			yaml: `
-models:
-  m:
-    type: sd-server
-    ctx: 4096
-    flags:
-      -m: /models/m.gguf
-`,
-			wantErr: `model "m": ctx is only for type llama-server`,
-		},
-		{
-			name: "no model flag",
-			yaml: `
-models:
-  m:
-    type: sd-server
-    flags:
-      --vae: /models/ae.safetensors
-`,
-			wantErr: `model "m": flags need one of -m, --model, --diffusion-model`,
-		},
-		{
-			name: "model flag turned off",
-			yaml: `
-models:
-  m:
-    type: sd-server
-    flags:
-      --diffusion-model: false
-`,
-			wantErr: `model "m": flags need one of -m, --model, --diffusion-model`,
-		},
-		{
-			name: "empty model flag",
-			yaml: `
-models:
-  m:
-    type: sd-server
-    flags:
-      -m: ""
-`,
-			wantErr: `model "m": flags need one of -m, --model, --diffusion-model`,
-		},
-		{
-			name: "setting without dash",
-			yaml: `
-models:
-  m:
-    type: sd-server
-    flags:
-      -m: /models/m.gguf
-      steps: 4
-`,
-			wantErr: `model "m": unknown setting "steps" (sd-server flags start with - or --)`,
-		},
-		{
-			name: "listen flag in inherited template",
-			yaml: `
-templates:
-  sd:
-    --listen-port: 9000
-models:
-  m:
-    type: sd-server
-    flags:
-      inherit: sd
-      -m: /models/m.gguf
-`,
-			wantErr: `model "m": flag --listen-port is set by aim`,
-		},
-		{
-			name: "negative start_timeout",
-			yaml: `
-models:
-  m:
-    type: sd-server
-    start_timeout: -5
-    flags:
-      -m: /models/m.gguf
-`,
-			wantErr: `model "m": start_timeout must be >= 0`,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			_, err := Load(writeConfig(t, tt.yaml))
-			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
-				t.Errorf("got error %v, want containing %q", err, tt.wantErr)
-			}
-		})
-	}
-}
-
-func TestLoadRejectsEveryReservedSDServerFlag(t *testing.T) {
-	for _, group := range sdServerReservedFlagGroups {
-		for _, flag := range group.names {
-			t.Run(flag, func(t *testing.T) {
-				yaml := fmt.Sprintf("models:\n  m:\n    type: sd-server\n    flags:\n      -m: /models/m.gguf\n      %s: true\n", flag)
-				_, err := Load(writeConfig(t, yaml))
-				want := fmt.Sprintf(`model "m": flag %s %s`, flag, group.reason)
-				if err == nil || err.Error() != want {
-					t.Errorf("got error %v, want %q", err, want)
-				}
-			})
-		}
-	}
-}
-
-func TestGetSDCppEntry(t *testing.T) {
-	tests := []struct {
-		name     string
-		selector string
-		wantErr  string
-	}{
-		{name: "sd-server model", selector: "flux"},
-		{name: "llama-server model", selector: "chat", wantErr: `model "chat" is not type sd-server`},
-		{name: "missing model", selector: "gone", wantErr: `model "gone" not found in config`},
-	}
-
-	cfg, err := Load(writeConfig(t, `
-models:
-  flux:
-    type: sd-server
-    flags:
-      --diffusion-model: /models/flux.gguf
-  chat:
-    type: llama-server
-`))
+	got, err := loadText(t, exampleConfig)
 	if err != nil {
-		t.Fatalf("Load: %v", err)
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got  %+v\nwant %+v", got, want)
+	}
+}
+
+func TestLoadDefaults(t *testing.T) {
+	for _, text := range []string{"", "# nothing configured\n", "aim:\nmiddlewares:\nproviders:\nmodels:\n"} {
+		t.Run(text, func(t *testing.T) {
+			got, err := loadText(t, text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := (Aim{Host: "0.0.0.0", Port: 8080, IdleTimeout: 5 * time.Minute}); !reflect.DeepEqual(got.Aim, want) {
+				t.Errorf("aim %+v, want %+v", got.Aim, want)
+			}
+			if got.LlamaSlotCache.Expiration != time.Hour || got.LlamaSlotCache.MaxFiles != 3 || !strings.HasSuffix(got.LlamaSlotCache.Path, filepath.Join("aim", "slots")) {
+				t.Errorf("slot cache %+v, want the defaults", got.LlamaSlotCache)
+			}
+		})
+	}
+}
+
+func TestLoadZeroMeansUnlimited(t *testing.T) {
+	got, err := loadText(t, `
+aim: { idle_timeout: 0 }
+middlewares: { llama-slot-cache: { expiration: 0, max_files: 0 } }
+providers: { inherits: { type: local }, overrides: { type: local, idle_timeout: 60 } }
+models: { m: { type: image, provider: inherits, bin: sd, start_timeout: 0, args: ["{port}"] } }
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Aim.IdleTimeout != 0 || got.Providers["inherits"].IdleTimeout != 0 || got.Models["m"].StartTimeout != 0 {
+		t.Errorf("aim %+v, providers %+v, models %+v, want no timeouts", got.Aim, got.Providers, got.Models)
+	}
+	if got.LlamaSlotCache.Expiration != 0 || got.LlamaSlotCache.MaxFiles != 0 {
+		t.Errorf("slot cache %+v, want no limits", got.LlamaSlotCache)
+	}
+	if got.Providers["overrides"].IdleTimeout != time.Minute {
+		t.Errorf("override %v, want %v", got.Providers["overrides"].IdleTimeout, time.Minute)
+	}
+}
+
+func TestLoadRejectsInvalidSettings(t *testing.T) {
+	tests := []struct {
+		name string
+		text string
+		want string
+	}{
+		{"malformed yaml", "aim: [", "parse config"},
+		{"unknown section", "ami: {}", "field ami not found"},
+		{"unknown aim field", "aim: { prot: 1 }", "field prot not found"},
+		{"unknown middleware settings", "middlewares: { other: {} }", "field other not found"},
+		{"negative aim port", "aim: { port: -1 }", "aim: port must be between 1 and 65535"},
+		{"negative idle timeout", "aim: { idle_timeout: -1 }", "aim: idle_timeout must be >= 0"},
+		{"negative max files", "middlewares: { llama-slot-cache: { max_files: -1 } }", "max_files must be >= 0"},
+		{"negative expiration", "middlewares: { llama-slot-cache: { expiration: -1h } }", "expiration must be >= 0"},
+		{"empty provider type", "providers: { p: { type: } }", `provider "p": type is empty`},
+		{"unknown provider type", "providers: { p: { type: azure } }", `unknown type "azure", use one of anthropic, google, llama.cpp, local, openai`},
+		{"negative provider idle timeout", "providers: { p: { type: local, idle_timeout: -1 } }", "idle_timeout must be >= 0"},
+		{"base_url on local", "providers: { p: { type: local, base_url: http://x/v1 } }", "base_url is not for type local"},
+		{"api_key on local", "providers: { p: { type: local, api_key: k } }", "api_key is not for type local"},
+		{"idle_timeout on external", "providers: { p: { type: openai, idle_timeout: 0 } }", "idle_timeout is only for type local"},
+		{"llama.cpp without base_url", "providers: { p: { type: llama.cpp } }", "type llama.cpp needs a base_url"},
+		{"base_url with trailing slash", "providers: { p: { type: openai, base_url: https://x/v1/ } }", "must not end with /"},
+		{"base_url without scheme", "providers: { p: { type: openai, base_url: localhost:8080/v1 } }", "must be an http or https URL"},
+		{"model without type", localModel("bin: x"), `model "m": type is empty`},
+		{"model with empty type list", localModel("type: []"), `model "m": type is empty`},
+		{"unknown model type", localModel("type: chat"), `unknown type "chat"`},
+		{"duplicate model type", localModel("type: [image, image]"), `type "image" is listed twice`},
+		{"model without provider", "models: { m: { type: image } }", "provider is empty"},
+		{"missing provider", "models: { m: { type: image, provider: p } }", `provider "p" not found`},
+		{"local without bin", localModel(`type: image` + "\n" + `args: ["{port}"]`), "bin is empty"},
+		{"local without port placeholder", localModel("type: image\nbin: x\nargs: [--port, 80]"), `args need "{port}"`},
+		{"health path without slash", localModel("type: image\nbin: x\nhealth_path: health\nargs: [\"{port}\"]"), "must start with /"},
+		{"negative start timeout", localModel("type: image\nbin: x\nstart_timeout: -1\nargs: [\"{port}\"]"), "start_timeout must be >= 0"},
+		{"model port out of range", localModel("type: image\nbin: x\nport: 70000\nargs: [\"{port}\"]"), "port must be between 1 and 65535"},
+		{"model port zero", localModel("type: image\nbin: x\nport: 0\nargs: [\"{port}\"]"), "port must be between 1 and 65535"},
+		{"missing template", localModel("type: image\nbin: x\ntemplate: t"), `template "t" not found`},
+		{"duplicate template", localModel("type: image\nbin: x\ntemplate: [t, t]"), `template "t" is listed twice`},
+		{"missing middleware", localModel("type: image\nbin: x\nmiddlewares: [cache]\nargs: [\"{port}\"]"), `middleware "cache" not found`},
+		{"duplicate middleware", localModel("type: image\nbin: x\nmiddlewares: [a, a]\nargs: [\"{port}\"]"), `middleware "a" is listed twice`},
+		{"empty middleware", localModel("type: image\nbin: x\nmiddlewares: [null]\nargs: [\"{port}\"]"), "list item is empty"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := cfg.GetSDCppEntry(tt.selector)
-			if tt.wantErr != "" {
-				if err == nil || err.Error() != tt.wantErr {
-					t.Fatalf("got error %v, want %q", err, tt.wantErr)
+			expectLoadError(t, tt.text, tt.want)
+		})
+	}
+}
+
+func TestLoadRejectsOldFormat(t *testing.T) {
+	for _, text := range []string{
+		"server: { port: 8080 }",
+		"aim: { save_slot_path: /x }",
+		"templates: { t: { -ngl: 999 } }",
+		"providers: { p: { base_url: https://x } }",
+		localModel("type: llama-server"),
+		localModel("type: sd-server"),
+		localModel("type: image\nflags: { -ngl: 999 }"),
+		localModel("type: image\nslots: 2"),
+		localModel("type: image\nctx: 4096"),
+		localModel("type: image\nlane: cpu"),
+		localModel("type: image\nstop_timeout: 1"),
+		localModel("type: image\nurl: http://x"),
+	} {
+		t.Run(text, func(t *testing.T) {
+			if _, err := loadText(t, text); err == nil {
+				t.Error("old format accepted")
+			}
+		})
+	}
+}
+
+func TestLoadModelTypesPerProvider(t *testing.T) {
+	supported := map[string][]string{
+		ProviderTypeLocal:     {ModelTypeChatCompletion, ModelTypeAnthropic, ModelTypeSystemOne, ModelTypeImage},
+		ProviderTypeOpenAI:    {ModelTypeChatCompletion},
+		ProviderTypeGoogle:    {ModelTypeChatCompletion},
+		ProviderTypeAnthropic: {ModelTypeAnthropic},
+		ProviderTypeLlamaCpp:  {ModelTypeChatCompletion, ModelTypeAnthropic, ModelTypeSystemOne},
+	}
+	for providerType, types := range supported {
+		for _, modelType := range modelTypes {
+			t.Run(providerType+" "+modelType, func(t *testing.T) {
+				provider, model := "type: "+providerType, "type: "+modelType+", provider: p"
+				if providerType == ProviderTypeLlamaCpp {
+					provider += ", base_url: http://host/v1"
 				}
+				if providerType == ProviderTypeLocal {
+					model += `, bin: x, args: ["{port}"]`
+				}
+				_, err := loadText(t, "providers: { p: { "+provider+" } }\nmodels: { m: { "+model+" } }")
+
+				wantOK := strings.Contains(strings.Join(types, " "), modelType)
+				if (err == nil) != wantOK {
+					t.Errorf("error %v, want accepted %v", err, wantOK)
+				}
+				if err != nil && !strings.Contains(err.Error(), "does not support type "+modelType) {
+					t.Errorf("error %q does not name the unsupported type", err)
+				}
+			})
+		}
+	}
+}
+
+func TestLoadRejectsLocalFieldsOnExternalProvider(t *testing.T) {
+	for _, field := range []string{
+		"bin: x", "args: [a]", "template: t", "middlewares: [llama-slot-cache]", "port: 1", "health_path: /x", "start_timeout: 0",
+	} {
+		t.Run(field, func(t *testing.T) {
+			name, _, _ := strings.Cut(field, ":")
+			expectLoadError(t,
+				"providers: { p: { type: openai } }\nmodels: { m: { type: chat-completion, provider: p, "+field+" } }",
+				`model "m": `+name+" is only for providers of type local")
+		})
+	}
+}
+
+func TestLoadDefaultBaseURLs(t *testing.T) {
+	got, err := loadText(t, `
+providers:
+  openai: { type: openai }
+  anthropic: { type: anthropic }
+  google: { type: google }
+  custom: { type: openai, base_url: http://host:1/api/v2 }
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{
+		"openai":    "https://api.openai.com/v1",
+		"anthropic": "https://api.anthropic.com/v1",
+		"google":    "https://generativelanguage.googleapis.com/v1beta/openai",
+		"custom":    "http://host:1/api/v2",
+	} {
+		if got := got.Providers[name].BaseURL; got != want {
+			t.Errorf("%s base_url %q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestLoadPortConflicts(t *testing.T) {
+	const body = `
+aim: { port: 9000 }
+providers: { gpu: { type: local }, cpu: { type: local } }
+models:
+  a: { type: image, provider: gpu, bin: x, args: ["{port}"], port: PORT_A }
+  b: { type: image, provider: PROVIDER_B, bin: x, args: ["{port}"], port: PORT_B }
+`
+	tests := []struct {
+		name      string
+		portA     string
+		providerB string
+		portB     string
+		want      string
+	}{
+		{name: "different ports", portA: "9001", providerB: "cpu", portB: "9002"},
+		{name: "same provider may reuse a port", portA: "9001", providerB: "gpu", portB: "9001"},
+		{name: "different providers", portA: "9001", providerB: "cpu", portB: "9001", want: `models "a" and "b" share port 9001`},
+		{name: "automatic port", portA: "10098", providerB: "cpu", portB: "", want: `share port 10098`},
+		{name: "port of aim", portA: "9000", providerB: "cpu", portB: "9001", want: "port 9000 is the port of aim itself"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			text := strings.NewReplacer("PORT_A", tt.portA, "PROVIDER_B", tt.providerB, "PORT_B", tt.portB).Replace(body)
+			if tt.want != "" {
+				expectLoadError(t, text, tt.want)
 				return
 			}
-			if err != nil || got == nil {
-				t.Fatalf("got %v, %v", got, err)
+			if _, err := loadText(t, text); err != nil {
+				t.Error(err)
 			}
 		})
 	}
 }
 
-func TestDefaultServerSlotExpiration(t *testing.T) {
-	tests := []struct {
-		name string
-		yaml string
-		want time.Duration
-	}{
-		{
-			name: "default",
-			yaml: "",
-			want: time.Hour,
-		},
-		{
-			name: "hours",
-			yaml: `
-server:
-  slot_expiration: 48h
-`,
-			want: 48 * time.Hour,
-		},
-		{
-			name: "minutes",
-			yaml: `
-server:
-  slot_expiration: 90m
-`,
-			want: 90 * time.Minute,
-		},
-		{
-			name: "zero falls back to default",
-			yaml: `
-server:
-  slot_expiration: 0s
-`,
-			want: time.Hour,
-		},
+func TestTemplatedArgsDoNotLeakBetweenModels(t *testing.T) {
+	got, err := loadText(t, `
+templates: { base: ["{port}", a, b] }
+providers: { gpu: { type: local } }
+models:
+  first: { type: image, provider: gpu, bin: x, template: base, args: [first] }
+  second: { type: image, provider: gpu, bin: x, template: base, args: [second] }
+`)
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			cfg, err := Load(writeConfig(t, tt.yaml))
-			if err != nil {
-				t.Fatalf("Load: %v", err)
-			}
-			if got := cfg.DefaultServer().SlotExpiration; got != tt.want {
-				t.Errorf("got %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestDefaultServerSlotMaxFiles(t *testing.T) {
-	tests := []struct {
-		name string
-		yaml string
-		want int
-	}{
-		{
-			name: "default",
-			yaml: "",
-			want: 3,
-		},
-		{
-			name: "configured",
-			yaml: `
-server:
-  slot_max_files: 5
-`,
-			want: 5,
-		},
-		{
-			name: "zero falls back to default",
-			yaml: `
-server:
-  slot_max_files: 0
-`,
-			want: 3,
-		},
-		{
-			name: "negative falls back to default",
-			yaml: `
-server:
-  slot_max_files: -1
-`,
-			want: 3,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			cfg, err := Load(writeConfig(t, tt.yaml))
-			if err != nil {
-				t.Fatalf("Load: %v", err)
-			}
-			if got := cfg.DefaultServer().SlotMaxFiles; got != tt.want {
-				t.Errorf("got %d, want %d", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestDefaultServerIdleTimeout(t *testing.T) {
-	tests := []struct {
-		name string
-		yaml string
-		want int
-	}{
-		{
-			name: "default",
-			yaml: "",
-			want: 300,
-		},
-		{
-			name: "configured",
-			yaml: `
-server:
-  idle_timeout: 120
-`,
-			want: 120,
-		},
-		{
-			name: "zero disables",
-			yaml: `
-server:
-  idle_timeout: 0
-`,
-			want: 0,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			cfg, err := Load(writeConfig(t, tt.yaml))
-			if err != nil {
-				t.Fatalf("Load: %v", err)
-			}
-			got := cfg.DefaultServer().IdleTimeout
-			if got == nil {
-				t.Fatal("IdleTimeout is nil")
-			}
-			if *got != tt.want {
-				t.Errorf("got %d, want %d", *got, tt.want)
-			}
-		})
-	}
-}
-
-func TestServerConfigIdleTimeoutDuration(t *testing.T) {
-	seconds := func(value int) *int { return &value }
-	tests := []struct {
-		name        string
-		idleTimeout *int
-		want        time.Duration
-	}{
-		{name: "unset uses default", idleTimeout: nil, want: defaultIdleTimeout},
-		{name: "zero disables", idleTimeout: seconds(0), want: 0},
-		{name: "configured", idleTimeout: seconds(300), want: 300 * time.Second},
-		{name: "one second", idleTimeout: seconds(1), want: time.Second},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := ServerConfig{IdleTimeout: tt.idleTimeout}.IdleTimeoutDuration()
-			if got != tt.want {
-				t.Errorf("got %v, want %v", got, tt.want)
-			}
-		})
+	for _, selector := range []string{"first", "second"} {
+		if want := []string{"{port}", "a", "b", selector}; !reflect.DeepEqual(got.Models[selector].Args, want) {
+			t.Errorf("%s args %q, want %q", selector, got.Models[selector].Args, want)
+		}
 	}
 }
 
 func TestLoadCORSOrigins(t *testing.T) {
 	tests := []struct {
-		name    string
-		yaml    string
-		want    []string
-		wantErr string
+		origin string
+		valid  bool
 	}{
-		{
-			name: "absent leaves cors off",
-			yaml: "",
-			want: nil,
-		},
-		{
-			name: "empty list leaves cors off",
-			yaml: `
-server:
-  cors_origins: []
-`,
-			want: []string{},
-		},
-		{
-			name: "origins and wildcard",
-			yaml: `
-server:
-  cors_origins:
-    - http://localhost:3000
-    - https://chat.example.com
-    - "*"
-`,
-			want: []string{"http://localhost:3000", "https://chat.example.com", "*"},
-		},
-		{
-			name: "trailing slash",
-			yaml: `
-server:
-  cors_origins: [http://localhost:3000/]
-`,
-			wantErr: `cors_origins entry "http://localhost:3000/"`,
-		},
-		{
-			name: "path",
-			yaml: `
-server:
-  cors_origins: [https://example.com/app]
-`,
-			wantErr: `cors_origins entry "https://example.com/app"`,
-		},
-		{
-			name: "missing scheme",
-			yaml: `
-server:
-  cors_origins: [localhost:3000]
-`,
-			wantErr: `cors_origins entry "localhost:3000"`,
-		},
-		{
-			name: "unsupported scheme",
-			yaml: `
-server:
-  cors_origins: [ftp://example.com]
-`,
-			wantErr: `cors_origins entry "ftp://example.com"`,
-		},
-		{
-			name: "query",
-			yaml: `
-server:
-  cors_origins: ["https://example.com?x=1"]
-`,
-			wantErr: `cors_origins entry "https://example.com?x=1"`,
-		},
-		{
-			name: "empty entry",
-			yaml: `
-server:
-  cors_origins: [""]
-`,
-			wantErr: `cors_origins entry ""`,
-		},
+		{"*", true},
+		{"http://localhost:3000", true},
+		{"https://example.com", true},
+		{"http://localhost:3000/", false},
+		{"https://example.com/app", false},
+		{"localhost:3000", false},
+		{"ftp://example.com", false},
+		{"https://example.com?x=1", false},
+		{"", false},
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			cfg, err := Load(writeConfig(t, tt.yaml))
-			if tt.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
-					t.Fatalf("err = %v, want containing %q", err, tt.wantErr)
-				}
+		t.Run(tt.origin, func(t *testing.T) {
+			text := `aim: { cors_origins: ["` + tt.origin + `"] }`
+			if !tt.valid {
+				expectLoadError(t, text, `aim: cors_origins entry "`+tt.origin+`"`)
 				return
 			}
+			got, err := loadText(t, text)
 			if err != nil {
-				t.Fatalf("Load: %v", err)
+				t.Fatal(err)
 			}
-			if got := cfg.DefaultServer().CORSOrigins; !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("got %q, want %q", got, tt.want)
+			if !reflect.DeepEqual(got.Aim.CORSOrigins, []string{tt.origin}) {
+				t.Errorf("origins %q, want %q", got.Aim.CORSOrigins, tt.origin)
 			}
 		})
 	}
 }
 
-func TestResolveModel(t *testing.T) {
+func TestLoadMissingFile(t *testing.T) {
+	if _, err := Load(filepath.Join(t.TempDir(), "missing.yaml")); err == nil || !strings.Contains(err.Error(), "read config") {
+		t.Errorf("error %v, want a read error", err)
+	}
+}
+
+func TestFindConfig(t *testing.T) {
 	tests := []struct {
-		name     string
-		selector string
-		yaml     string
-		want     ModelEntry
-		wantErr  string
+		name  string
+		files []string
+		want  string
 	}{
-		{
-			name:     "chat-completion",
-			selector: "m",
-			yaml: `
-models:
-  m:
-    type: chat-completion
-    provider: p
-    model: remote-m
-providers:
-  p:
-    base_url: http://example.com
-`,
-			want: ModelEntry{Type: ModelTypeChatCompletion, Provider: "p", Model: "remote-m"},
-		},
-		{
-			name:     "systemone",
-			selector: "m",
-			yaml: `
-models:
-  m:
-    type: systemone
-    provider: p
-    model: remote-decider
-providers:
-  p:
-    base_url: http://example.com
-`,
-			want: ModelEntry{Type: ModelTypeSystemOne, Provider: "p", Model: "remote-decider"},
-		},
-		{
-			name:     "systemone without provider",
-			selector: "m",
-			yaml: `
-models:
-  m:
-    type: systemone
-    model: remote-decider
-`,
-			wantErr: `model "m" has empty provider`,
-		},
-		{
-			name:     "systemone without model name",
-			selector: "m",
-			yaml: `
-models:
-  m:
-    type: systemone
-    provider: p
-providers:
-  p:
-    base_url: http://example.com
-`,
-			wantErr: `model "m" has empty model name`,
-		},
-		{
-			name:     "systemone with provider missing from config",
-			selector: "m",
-			yaml: `
-models:
-  m:
-    type: systemone
-    provider: gone
-    model: remote-decider
-`,
-			wantErr: `provider "gone" not found in config`,
-		},
-		{
-			name:     "anthropic",
-			selector: "m",
-			yaml: `
-models:
-  m:
-    type: anthropic
-    provider: p
-    model: claude-remote
-providers:
-  p:
-    base_url: https://api.anthropic.com
-`,
-			want: ModelEntry{Type: ModelTypeAnthropic, Provider: "p", Model: "claude-remote"},
-		},
-		{
-			name:     "anthropic without provider",
-			selector: "m",
-			yaml: `
-models:
-  m:
-    type: anthropic
-    model: claude-remote
-`,
-			wantErr: `model "m" has empty provider`,
-		},
-		{
-			name:     "anthropic without model name",
-			selector: "m",
-			yaml: `
-models:
-  m:
-    type: anthropic
-    provider: p
-providers:
-  p:
-    base_url: https://api.anthropic.com
-`,
-			wantErr: `model "m" has empty model name`,
-		},
-		{
-			name:     "anthropic with provider missing from config",
-			selector: "m",
-			yaml: `
-models:
-  m:
-    type: anthropic
-    provider: gone
-    model: claude-remote
-`,
-			wantErr: `provider "gone" not found in config`,
-		},
-		{
-			name:     "llama-server",
-			selector: "m",
-			yaml: `
-models:
-  m:
-    type: llama-server
-`,
-			want: ModelEntry{Type: ModelTypeLlamaServer},
-		},
-		{
-			name:     "sd-server",
-			selector: "m",
-			yaml: `
-models:
-  m:
-    type: sd-server
-    flags:
-      -m: /models/m.gguf
-`,
-			want: ModelEntry{Type: ModelTypeSDServer},
-		},
-		{
-			name:     "model missing from config",
-			selector: "missing",
-			yaml:     "",
-			wantErr:  `model "missing" not found in config`,
-		},
-		{
-			name:     "chat-completion without provider",
-			selector: "m",
-			yaml: `
-models:
-  m:
-    type: chat-completion
-    model: remote-m
-`,
-			wantErr: `model "m" has empty provider`,
-		},
-		{
-			name:     "chat-completion without model name",
-			selector: "m",
-			yaml: `
-models:
-  m:
-    type: chat-completion
-    provider: p
-providers:
-  p:
-    base_url: http://example.com
-`,
-			wantErr: `model "m" has empty model name`,
-		},
-		{
-			name:     "chat-completion with provider missing from config",
-			selector: "m",
-			yaml: `
-models:
-  m:
-    type: chat-completion
-    provider: gone
-    model: remote-m
-`,
-			wantErr: `provider "gone" not found in config`,
-		},
-		{
-			name:     "legacy provider type rejected",
-			selector: "m",
-			yaml: `
-models:
-  m:
-    type: provider
-    provider: p
-    model: remote-m
-providers:
-  p:
-    base_url: http://example.com
-`,
-			wantErr: `unsupported type "provider"`,
-		},
+		{name: "yaml", files: []string{".aim.yaml"}, want: ".aim.yaml"},
+		{name: "yml", files: []string{".aim.yml"}, want: ".aim.yml"},
+		{name: "yaml before yml", files: []string{".aim.yml", ".aim.yaml"}, want: ".aim.yaml"},
+		{name: "missing"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cfg, err := Load(writeConfig(t, tt.yaml))
-			if err != nil {
-				t.Fatalf("Load: %v", err)
+			dir := t.TempDir()
+			for _, file := range tt.files {
+				if err := os.WriteFile(filepath.Join(dir, file), nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
 			}
-			got, err := cfg.ResolveModel(tt.selector)
-			if tt.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
-					t.Fatalf("got err %v, want containing %q", err, tt.wantErr)
+			got, err := FindConfig(dir)
+			if tt.want == "" {
+				if err == nil {
+					t.Errorf("found %q, want an error", got)
 				}
 				return
 			}
-			if err != nil {
-				t.Fatalf("ResolveModel: %v", err)
-			}
-			if got.Type != tt.want.Type || got.Provider != tt.want.Provider || got.Model != tt.want.Model {
-				t.Errorf("got type %q provider %q model %q, want type %q provider %q model %q",
-					got.Type, got.Provider, got.Model, tt.want.Type, tt.want.Provider, tt.want.Model)
+			if err != nil || got != filepath.Join(dir, tt.want) {
+				t.Errorf("got %q, %v, want %q", got, err, tt.want)
 			}
 		})
 	}
 }
 
-func TestGetModelURLLlamaServer(t *testing.T) {
+func TestUsesMiddleware(t *testing.T) {
 	tests := []struct {
-		name    string
-		yaml    string
-		want    string
-		wantErr string
+		name   string
+		models map[string]Model
+		want   bool
 	}{
-		{
-			name: "derived from port",
-			yaml: `
-models:
-  m:
-    type: llama-server
-    flags:
-      port: 23456
-`,
-			want: "http://127.0.0.1:23456",
-		},
-		{
-			name: "explicit url",
-			yaml: `
-models:
-  m:
-    type: llama-server
-    url: http://other-host:8080
-`,
-			want: "http://other-host:8080",
-		},
-		{
-			name: "chat-completion model has no llama-server URL",
-			yaml: `
-models:
-  m:
-    type: chat-completion
-    provider: p
-    model: remote-m
-`,
-			wantErr: `model "m" is not type llama-server`,
-		},
+		{name: "no models"},
+		{name: "unused", models: map[string]Model{"a": {}}},
+		{name: "used by one model", models: map[string]Model{"a": {}, "b": {Middlewares: []string{MiddlewareLlamaSlotCache}}}, want: true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cfg, err := Load(writeConfig(t, tt.yaml))
-			if err != nil {
-				t.Fatalf("Load: %v", err)
-			}
-			got, err := cfg.GetModelURL("m")
-			if tt.wantErr != "" {
-				if err == nil || err.Error() != tt.wantErr {
-					t.Fatalf("got err %v, want %q", err, tt.wantErr)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("GetModelURL: %v", err)
-			}
-			if got != tt.want {
-				t.Errorf("got %q, want %q", got, tt.want)
+			if got := (&Config{Models: tt.models}).UsesMiddleware(MiddlewareLlamaSlotCache); got != tt.want {
+				t.Errorf("got %v, want %v", got, tt.want)
 			}
 		})
 	}

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -18,247 +17,145 @@ import (
 )
 
 const (
-	defaultLlamaServerBin = "llama-server"
-	defaultSDServerBin    = "sd-server"
-	defaultStartTimeout   = 30 * time.Second
-	defaultStopTimeout    = 30 * time.Second
-	firstSelectorPort     = 10000
-	selectorPortRange     = 55536
-	defaultSlotExpiration = time.Hour
-	defaultSlotMaxFiles   = 3
-	defaultIdleTimeout    = 5 * time.Minute
-	defaultLlamaServerURL = "http://127.0.0.1:%d"
-	defaultSlots          = 1
-	anyCORSOrigin         = "*"
-	DefaultLane           = "default"
+	ModelTypeChatCompletion = "chat-completion"
+	ModelTypeAnthropic      = "anthropic"
+	ModelTypeSystemOne      = "systemone"
+	ModelTypeImage          = "image"
 )
 
 const (
-	ModelTypeChatCompletion = "chat-completion"
-	ModelTypeSystemOne      = "systemone"
-	ModelTypeLlamaServer    = "llama-server"
-	ModelTypeAnthropic      = "anthropic"
-	ModelTypeSDServer       = "sd-server"
+	ProviderTypeLocal     = "local"
+	ProviderTypeOpenAI    = "openai"
+	ProviderTypeAnthropic = "anthropic"
+	ProviderTypeGoogle    = "google"
+	ProviderTypeLlamaCpp  = "llama.cpp"
 )
 
-type reservedFlags struct {
-	names  []string
-	reason string
+const MiddlewareLlamaSlotCache = "llama-slot-cache"
+
+const (
+	defaultHost           = "0.0.0.0"
+	defaultPort           = 8080
+	defaultIdleTimeout    = 5 * time.Minute
+	defaultStartTimeout   = 30 * time.Second
+	defaultHealthPath     = "/health"
+	defaultSlotExpiration = time.Hour
+	defaultSlotMaxFiles   = 3
+	firstSelectorPort     = 10000
+	selectorPortRange     = 55536
+	maxPort               = 65535
+	portPlaceholder       = "{port}"
+	anyCORSOrigin         = "*"
+)
+
+var modelTypes = []string{ModelTypeChatCompletion, ModelTypeAnthropic, ModelTypeSystemOne, ModelTypeImage}
+
+var modelTypesByProvider = map[string][]string{
+	ProviderTypeLocal:     modelTypes,
+	ProviderTypeOpenAI:    {ModelTypeChatCompletion},
+	ProviderTypeGoogle:    {ModelTypeChatCompletion},
+	ProviderTypeAnthropic: {ModelTypeAnthropic},
+	ProviderTypeLlamaCpp:  {ModelTypeChatCompletion, ModelTypeAnthropic, ModelTypeSystemOne},
 }
 
-var sdServerReservedFlagGroups = []reservedFlags{
-	{names: []string{"-l", "--listen-ip", "--listen-port"}, reason: "is set by aim"},
-}
-
-var sdServerModelFlags = []string{"-m", "--model", "--diffusion-model"}
-
-var reservedFlagGroups = []reservedFlags{
-	{names: []string{"-np", "--parallel"}, reason: "is set by aim from slots"},
-	{names: []string{"-c", "--ctx-size"}, reason: "is set by aim from ctx"},
-	{names: []string{"--kv-unified-per-slot"}, reason: "is replaced by ctx"},
-	{names: []string{"-kvu", "--kv-unified", "-no-kvu", "--no-kv-unified"}, reason: "is not supported: unified KV purges idle slots that aim keeps cached"},
-	{names: []string{
-		"--offline",
-		"--cors-credentials",
-		"--no-cors-credentials",
-		"--cors-origins",
-		"--ui",
-		"--webui",
-		"--no-ui",
-		"--no-webui",
-		"--host",
-		"--port",
-		"--log-colors",
-		"--slot-save-path",
-	}, reason: "is set by aim"},
-}
-
-type LlamaCppFlags struct {
-	Inherit string         `yaml:"inherit"`
-	Port    int            `yaml:"port"`
-	URL     string         `yaml:"url"`
-	Args    map[string]any `yaml:",inline"`
-}
-
-func (f LlamaCppFlags) overlay(top LlamaCppFlags) LlamaCppFlags {
-	merged := LlamaCppFlags{
-		Inherit: cmp.Or(top.Inherit, f.Inherit),
-		Port:    cmp.Or(top.Port, f.Port),
-		URL:     cmp.Or(top.URL, f.URL),
-		Args:    make(map[string]any, len(f.Args)+len(top.Args)),
-	}
-	maps.Copy(merged.Args, f.Args)
-	maps.Copy(merged.Args, top.Args)
-	return merged
-}
-
-type LlamaCppEntry struct {
-	Lane         string
-	Bin          string
-	URL          string
-	Port         int
-	StartTimeout time.Duration
-	StopTimeout  time.Duration
-	Slots        int
-	Ctx          int
-	Flags        map[string]any
-}
-
-type SDCppEntry struct {
-	Lane         string
-	Bin          string
-	URL          string
-	Port         int
-	StartTimeout time.Duration
-	StopTimeout  time.Duration
-	Flags        map[string]any
-}
-
-type ModelEntry struct {
-	Type         string         `yaml:"type"`
-	Provider     string         `yaml:"provider"`
-	Model        string         `yaml:"model"`
-	Lane         string         `yaml:"lane"`
-	LlamaCpp     *LlamaCppEntry `yaml:"-"`
-	SDCpp        *SDCppEntry    `yaml:"-"`
-	Flags        LlamaCppFlags  `yaml:"flags"`
-	Bin          string         `yaml:"bin"`
-	URL          string         `yaml:"url"`
-	StartTimeout *int           `yaml:"start_timeout"`
-	StopTimeout  int            `yaml:"stop_timeout"`
-	Slots        *int           `yaml:"slots"`
-	Ctx          *int           `yaml:"ctx"`
-}
-
-type ProviderEntry struct {
-	BaseURL string `yaml:"base_url"`
-	APIKey  string `yaml:"api_key"`
-}
-
-type ServerConfig struct {
-	Host           string        `yaml:"host"`
-	Port           int           `yaml:"port"`
-	SaveSlotPath   string        `yaml:"save_slot_path"`
-	SlotExpiration time.Duration `yaml:"slot_expiration"`
-	SlotMaxFiles   int           `yaml:"slot_max_files"`
-	IdleTimeout    *int          `yaml:"idle_timeout"`
-	CORSOrigins    []string      `yaml:"cors_origins"`
+var defaultBaseURLs = map[string]string{
+	ProviderTypeOpenAI:    "https://api.openai.com/v1",
+	ProviderTypeAnthropic: "https://api.anthropic.com/v1",
+	ProviderTypeGoogle:    "https://generativelanguage.googleapis.com/v1beta/openai",
 }
 
 type Config struct {
-	Models    map[string]ModelEntry    `yaml:"models"`
-	Providers map[string]ProviderEntry `yaml:"providers"`
-	Templates map[string]LlamaCppFlags `yaml:"templates"`
-	Server    ServerConfig             `yaml:"server"`
+	Aim            Aim
+	LlamaSlotCache LlamaSlotCache
+	Providers      map[string]Provider
+	Models         map[string]Model
 }
 
-func (c *Config) ResolveModel(selector string) (ModelEntry, error) {
-	entry, ok := c.Models[selector]
-	if !ok {
-		return ModelEntry{}, fmt.Errorf("model %q not found in config", selector)
-	}
-	switch entry.Type {
-	case ModelTypeChatCompletion, ModelTypeSystemOne, ModelTypeAnthropic:
-		if err := c.validateChatCompletion(selector, entry); err != nil {
-			return ModelEntry{}, err
-		}
-	case ModelTypeLlamaServer, ModelTypeSDServer:
-	default:
-		return ModelEntry{}, fmt.Errorf("model %q has unsupported type %q", selector, entry.Type)
-	}
-	return entry, nil
+type Aim struct {
+	Host        string
+	Port        int
+	IdleTimeout time.Duration
+	CORSOrigins []string
 }
 
-func (c *Config) validateChatCompletion(selector string, entry ModelEntry) error {
-	if entry.Provider == "" {
-		return fmt.Errorf("model %q has empty provider", selector)
-	}
-	if entry.Model == "" {
-		return fmt.Errorf("model %q has empty model name", selector)
-	}
-	if _, ok := c.Providers[entry.Provider]; !ok {
-		return fmt.Errorf("provider %q not found in config", entry.Provider)
-	}
-	return nil
+type LlamaSlotCache struct {
+	Path       string
+	Expiration time.Duration
+	MaxFiles   int
 }
 
-func (c *Config) GetProvider(id string) (ProviderEntry, error) {
-	p, ok := c.Providers[id]
-	if !ok {
-		return ProviderEntry{}, fmt.Errorf("provider %q not found in config", id)
-	}
-	if p.BaseURL == "" {
-		return ProviderEntry{}, fmt.Errorf("provider %q has empty base_url", id)
-	}
-	return p, nil
+type Provider struct {
+	Type        string
+	BaseURL     string
+	APIKey      string
+	IdleTimeout time.Duration
 }
 
-func (c *Config) GetLlamaCppEntry(selector string) (*LlamaCppEntry, error) {
-	entry, ok := c.Models[selector]
-	if !ok {
-		return nil, fmt.Errorf("model %q not found in config", selector)
-	}
-	if entry.Type != ModelTypeLlamaServer {
-		return nil, fmt.Errorf("model %q is not type %s", selector, ModelTypeLlamaServer)
-	}
-	if entry.LlamaCpp == nil {
-		return nil, fmt.Errorf("model %q has no llama.cpp config", selector)
-	}
-	return entry.LlamaCpp, nil
+type Model struct {
+	Types         []string
+	Provider      string
+	Model         string
+	Bin           string
+	Args          []string
+	Port          int
+	HealthPath    string
+	StartTimeout  time.Duration
+	Middlewares   []string
+	ParallelSlots int
 }
 
-func (c *Config) GetSDCppEntry(selector string) (*SDCppEntry, error) {
-	entry, ok := c.Models[selector]
-	if !ok {
-		return nil, fmt.Errorf("model %q not found in config", selector)
-	}
-	if entry.Type != ModelTypeSDServer {
-		return nil, fmt.Errorf("model %q is not type %s", selector, ModelTypeSDServer)
-	}
-	if entry.SDCpp == nil {
-		return nil, fmt.Errorf("model %q has no sd.cpp config", selector)
-	}
-	return entry.SDCpp, nil
-}
-
-func (c *Config) GetModelURL(selector string) (string, error) {
-	llama, err := c.GetLlamaCppEntry(selector)
-	if err != nil {
-		return "", err
-	}
-	return cmp.Or(llama.URL, fmt.Sprintf(defaultLlamaServerURL, llama.Port)), nil
-}
-
-func (c *Config) DefaultServer() ServerConfig {
-	if c.Server.Host == "" {
-		c.Server.Host = "0.0.0.0"
-	}
-	if c.Server.Port == 0 {
-		c.Server.Port = 8080
-	}
-	if c.Server.SaveSlotPath == "" {
-		if dir, err := os.UserCacheDir(); err == nil {
-			c.Server.SaveSlotPath = filepath.Join(dir, "aim", "slots")
+func (c *Config) UsesMiddleware(name string) bool {
+	for _, model := range c.Models {
+		if slices.Contains(model.Middlewares, name) {
+			return true
 		}
 	}
-	if c.Server.SlotExpiration <= 0 {
-		c.Server.SlotExpiration = defaultSlotExpiration
-	}
-	if c.Server.SlotMaxFiles <= 0 {
-		c.Server.SlotMaxFiles = defaultSlotMaxFiles
-	}
-	if c.Server.IdleTimeout == nil {
-		defaultIdleTimeoutSeconds := int(defaultIdleTimeout / time.Second)
-		c.Server.IdleTimeout = &defaultIdleTimeoutSeconds
-	}
-	return c.Server
+	return false
 }
 
-func (s ServerConfig) IdleTimeoutDuration() time.Duration {
-	if s.IdleTimeout == nil {
-		return defaultIdleTimeout
-	}
-	return time.Duration(*s.IdleTimeout) * time.Second
+type document struct {
+	Aim         aimDocument                 `yaml:"aim"`
+	Middlewares middlewaresDocument         `yaml:"middlewares"`
+	Templates   map[string]textList         `yaml:"templates"`
+	Providers   map[string]providerDocument `yaml:"providers"`
+	Models      map[string]modelDocument    `yaml:"models"`
+}
+
+type aimDocument struct {
+	Host        string   `yaml:"host"`
+	Port        *int     `yaml:"port"`
+	IdleTimeout *int     `yaml:"idle_timeout"`
+	CORSOrigins []string `yaml:"cors_origins"`
+}
+
+type middlewaresDocument struct {
+	LlamaSlotCache llamaSlotCacheDocument `yaml:"llama-slot-cache"`
+}
+
+type llamaSlotCacheDocument struct {
+	Path       string    `yaml:"path"`
+	Expiration *duration `yaml:"expiration"`
+	MaxFiles   *int      `yaml:"max_files"`
+}
+
+type providerDocument struct {
+	Type        string `yaml:"type"`
+	BaseURL     string `yaml:"base_url"`
+	APIKey      string `yaml:"api_key"`
+	IdleTimeout *int   `yaml:"idle_timeout"`
+}
+
+type modelDocument struct {
+	Type         oneOrMany `yaml:"type"`
+	Provider     string    `yaml:"provider"`
+	Model        string    `yaml:"model"`
+	Bin          string    `yaml:"bin"`
+	Middlewares  textList  `yaml:"middlewares"`
+	Template     oneOrMany `yaml:"template"`
+	Args         textList  `yaml:"args"`
+	Port         *int      `yaml:"port"`
+	HealthPath   string    `yaml:"health_path"`
+	StartTimeout *int      `yaml:"start_timeout"`
 }
 
 func Load(path string) (*Config, error) {
@@ -267,205 +164,330 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("read config %s: %w", path, err)
 	}
 
-	var cfg Config
+	var doc document
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
-	if err := decoder.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
+	if err := decoder.Decode(&doc); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("parse config %s: %w", path, err)
 	}
 
-	if err := validateCORSOrigins(cfg.Server.CORSOrigins); err != nil {
-		return nil, err
+	cfg, err := doc.resolve()
+	if err != nil {
+		return nil, fmt.Errorf("config %s: %w", path, err)
 	}
-
-	if cfg.Models == nil {
-		cfg.Models = make(map[string]ModelEntry)
-	}
-	if cfg.Providers == nil {
-		cfg.Providers = make(map[string]ProviderEntry)
-	}
-	if cfg.Templates == nil {
-		cfg.Templates = make(map[string]LlamaCppFlags)
-	}
-
-	for id, entry := range cfg.Models {
-		var err error
-		switch entry.Type {
-		case ModelTypeLlamaServer:
-			entry.LlamaCpp, err = cfg.newLlamaCppEntry(id, entry)
-		case ModelTypeSDServer:
-			entry.SDCpp, err = cfg.newSDCppEntry(id, entry)
-		default:
-			err = rejectLocalProcessSettings(id, entry)
-		}
-		if err != nil {
-			return nil, err
-		}
-		cfg.Models[id] = entry
-	}
-
-	return &cfg, nil
+	return cfg, nil
 }
 
-func rejectLocalProcessSettings(selector string, entry ModelEntry) error {
-	if entry.Lane != "" {
-		return fmt.Errorf("model %q: lane is only for types %s and %s", selector, ModelTypeLlamaServer, ModelTypeSDServer)
+func (d document) resolve() (*Config, error) {
+	aim, err := d.Aim.resolve()
+	if err != nil {
+		return nil, err
 	}
-	if entry.StartTimeout != nil {
-		return fmt.Errorf("model %q: start_timeout is only for types %s and %s", selector, ModelTypeLlamaServer, ModelTypeSDServer)
+	slotCache, err := d.Middlewares.LlamaSlotCache.resolve()
+	if err != nil {
+		return nil, err
+	}
+	cfg := &Config{
+		Aim:            aim,
+		LlamaSlotCache: slotCache,
+		Providers:      make(map[string]Provider, len(d.Providers)),
+		Models:         make(map[string]Model, len(d.Models)),
+	}
+	for _, name := range sortedKeys(d.Providers) {
+		provider, err := d.Providers[name].resolve(aim.IdleTimeout)
+		if err != nil {
+			return nil, fmt.Errorf("provider %q: %w", name, err)
+		}
+		cfg.Providers[name] = provider
+	}
+	for _, selector := range sortedKeys(d.Models) {
+		model, err := d.resolveModel(cfg, selector)
+		if err != nil {
+			return nil, fmt.Errorf("model %q: %w", selector, err)
+		}
+		cfg.Models[selector] = model
+	}
+	if err := cfg.rejectPortConflicts(); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+func (a aimDocument) resolve() (Aim, error) {
+	port, err := portOr("port", a.Port, defaultPort)
+	if err != nil {
+		return Aim{}, fmt.Errorf("aim: %w", err)
+	}
+	idleTimeout, err := secondsOr("idle_timeout", a.IdleTimeout, defaultIdleTimeout)
+	if err != nil {
+		return Aim{}, fmt.Errorf("aim: %w", err)
+	}
+	if err := validateCORSOrigins(a.CORSOrigins); err != nil {
+		return Aim{}, fmt.Errorf("aim: %w", err)
+	}
+	return Aim{
+		Host:        cmp.Or(a.Host, defaultHost),
+		Port:        port,
+		IdleTimeout: idleTimeout,
+		CORSOrigins: a.CORSOrigins,
+	}, nil
+}
+
+func (c llamaSlotCacheDocument) resolve() (LlamaSlotCache, error) {
+	resolved := LlamaSlotCache{
+		Path:       cmp.Or(c.Path, defaultSlotPath()),
+		Expiration: defaultSlotExpiration,
+		MaxFiles:   defaultSlotMaxFiles,
+	}
+	if c.Expiration != nil {
+		resolved.Expiration = time.Duration(*c.Expiration)
+	}
+	if c.MaxFiles != nil {
+		resolved.MaxFiles = *c.MaxFiles
+	}
+	if resolved.Expiration < 0 {
+		return LlamaSlotCache{}, fmt.Errorf("middleware %q: expiration must be >= 0", MiddlewareLlamaSlotCache)
+	}
+	if resolved.MaxFiles < 0 {
+		return LlamaSlotCache{}, fmt.Errorf("middleware %q: max_files must be >= 0", MiddlewareLlamaSlotCache)
+	}
+	return resolved, nil
+}
+
+func defaultSlotPath() string {
+	dir, err := os.UserCacheDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, "aim", "slots")
+}
+
+func (p providerDocument) resolve(defaultIdle time.Duration) (Provider, error) {
+	if p.Type == "" {
+		return Provider{}, errors.New("type is empty")
+	}
+	if _, ok := modelTypesByProvider[p.Type]; !ok {
+		return Provider{}, fmt.Errorf("unknown type %q, use one of %s", p.Type, strings.Join(sortedKeys(modelTypesByProvider), ", "))
+	}
+	if p.Type == ProviderTypeLocal {
+		return p.resolveLocal(defaultIdle)
+	}
+	return p.resolveExternal()
+}
+
+func (p providerDocument) resolveLocal(defaultIdle time.Duration) (Provider, error) {
+	if p.BaseURL != "" {
+		return Provider{}, fmt.Errorf("base_url is not for type %s", ProviderTypeLocal)
+	}
+	if p.APIKey != "" {
+		return Provider{}, fmt.Errorf("api_key is not for type %s", ProviderTypeLocal)
+	}
+	idleTimeout, err := secondsOr("idle_timeout", p.IdleTimeout, defaultIdle)
+	if err != nil {
+		return Provider{}, err
+	}
+	return Provider{Type: p.Type, IdleTimeout: idleTimeout}, nil
+}
+
+func (p providerDocument) resolveExternal() (Provider, error) {
+	if p.IdleTimeout != nil {
+		return Provider{}, fmt.Errorf("idle_timeout is only for type %s", ProviderTypeLocal)
+	}
+	baseURL := cmp.Or(p.BaseURL, defaultBaseURLs[p.Type])
+	if baseURL == "" {
+		return Provider{}, fmt.Errorf("type %s needs a base_url such as http://192.168.1.2:8080/v1", p.Type)
+	}
+	parsed, err := url.Parse(baseURL)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return Provider{}, fmt.Errorf("base_url %q must be an http or https URL", baseURL)
+	}
+	if strings.HasSuffix(baseURL, "/") {
+		return Provider{}, fmt.Errorf("base_url %q must not end with /", baseURL)
+	}
+	return Provider{Type: p.Type, BaseURL: baseURL, APIKey: p.APIKey}, nil
+}
+
+func (d document) resolveModel(cfg *Config, selector string) (Model, error) {
+	m := d.Models[selector]
+	if err := validateModelTypes(m.Type); err != nil {
+		return Model{}, err
+	}
+	if m.Provider == "" {
+		return Model{}, errors.New("provider is empty")
+	}
+	provider, ok := cfg.Providers[m.Provider]
+	if !ok {
+		return Model{}, fmt.Errorf("provider %q not found", m.Provider)
+	}
+	for _, modelType := range m.Type {
+		if supported := modelTypesByProvider[provider.Type]; !slices.Contains(supported, modelType) {
+			return Model{}, fmt.Errorf("provider %q of type %s does not support type %s, only %s", m.Provider, provider.Type, modelType, strings.Join(supported, ", "))
+		}
+	}
+
+	model := Model{Types: m.Type, Provider: m.Provider, Model: m.Model}
+	if provider.Type != ProviderTypeLocal {
+		return model, m.rejectLocalFields()
+	}
+	return d.resolveLocalModel(cfg, selector, model)
+}
+
+func validateModelTypes(types []string) error {
+	if len(types) == 0 {
+		return fmt.Errorf("type is empty, use one of %s", strings.Join(modelTypes, ", "))
+	}
+	for _, modelType := range types {
+		if !slices.Contains(modelTypes, modelType) {
+			return fmt.Errorf("unknown type %q, use one of %s", modelType, strings.Join(modelTypes, ", "))
+		}
+	}
+	return rejectDuplicates("type", types)
+}
+
+func (m modelDocument) rejectLocalFields() error {
+	for _, field := range []struct {
+		name string
+		used bool
+	}{
+		{"bin", m.Bin != ""},
+		{"args", len(m.Args) > 0},
+		{"template", len(m.Template) > 0},
+		{"middlewares", len(m.Middlewares) > 0},
+		{"port", m.Port != nil},
+		{"health_path", m.HealthPath != ""},
+		{"start_timeout", m.StartTimeout != nil},
+	} {
+		if field.used {
+			return fmt.Errorf("%s is only for providers of type %s", field.name, ProviderTypeLocal)
+		}
 	}
 	return nil
 }
 
-func (c *Config) newLlamaCppEntry(selector string, entry ModelEntry) (*LlamaCppEntry, error) {
-	flags, err := c.inheritFlags(selector, entry.Flags)
+func (d document) resolveLocalModel(cfg *Config, selector string, model Model) (Model, error) {
+	m := d.Models[selector]
+	if m.Bin == "" {
+		return Model{}, errors.New("bin is empty")
+	}
+	args, err := d.templatedArgs(m)
 	if err != nil {
+		return Model{}, err
+	}
+	if !slices.ContainsFunc(args, func(arg string) bool { return strings.Contains(arg, portPlaceholder) }) {
+		return Model{}, fmt.Errorf("args need %q so the server listens where aim expects it", portPlaceholder)
+	}
+	port, err := portOr("port", m.Port, portFromSelector(selector))
+	if err != nil {
+		return Model{}, err
+	}
+	healthPath := cmp.Or(m.HealthPath, defaultHealthPath)
+	if !strings.HasPrefix(healthPath, "/") {
+		return Model{}, fmt.Errorf("health_path %q must start with /", healthPath)
+	}
+	startTimeout, err := secondsOr("start_timeout", m.StartTimeout, defaultStartTimeout)
+	if err != nil {
+		return Model{}, err
+	}
+
+	model.Bin = m.Bin
+	model.Args = args
+	model.Port = port
+	model.HealthPath = healthPath
+	model.StartTimeout = startTimeout
+	model.Middlewares = m.Middlewares
+	return withMiddlewareSettings(model, cfg.LlamaSlotCache)
+}
+
+func withMiddlewareSettings(model Model, slotCache LlamaSlotCache) (Model, error) {
+	if err := rejectDuplicates("middleware", model.Middlewares); err != nil {
+		return Model{}, err
+	}
+	for _, name := range model.Middlewares {
+		if name != MiddlewareLlamaSlotCache {
+			return Model{}, fmt.Errorf("middleware %q not found, use %s", name, MiddlewareLlamaSlotCache)
+		}
+		slots, err := slotCacheParallelSlots(model, slotCache)
+		if err != nil {
+			return Model{}, fmt.Errorf("middleware %q: %w", name, err)
+		}
+		model.ParallelSlots = slots
+	}
+	return model, nil
+}
+
+func (d document) templatedArgs(m modelDocument) ([]string, error) {
+	if err := rejectDuplicates("template", m.Template); err != nil {
 		return nil, err
 	}
-	for _, name := range sortedFlagNames(flags.Args) {
-		if err := validateFlagName(selector, name, ModelTypeLlamaServer, reservedFlagGroups); err != nil {
-			return nil, err
+	var args []string
+	for _, name := range m.Template {
+		template, ok := d.Templates[name]
+		if !ok {
+			return nil, fmt.Errorf("template %q not found", name)
+		}
+		args = append(args, template...)
+	}
+	return append(args, m.Args...), nil
+}
+
+func (c *Config) rejectPortConflicts() error {
+	owners := make(map[int]string)
+	for _, selector := range sortedKeys(c.Models) {
+		model := c.Models[selector]
+		if c.Providers[model.Provider].Type != ProviderTypeLocal {
+			continue
+		}
+		if model.Port == c.Aim.Port {
+			return fmt.Errorf("model %q: port %d is the port of aim itself, set another port", selector, model.Port)
+		}
+		owner, taken := owners[model.Port]
+		if !taken {
+			owners[model.Port] = selector
+			continue
+		}
+		if ownerProvider := c.Models[owner].Provider; ownerProvider != model.Provider {
+			return fmt.Errorf("models %q and %q share port %d but providers %q and %q run at the same time, set another port", owner, selector, model.Port, ownerProvider, model.Provider)
 		}
 	}
-	slots, err := slotCount(selector, entry.Slots)
-	if err != nil {
-		return nil, err
-	}
-	ctx, err := slotContext(selector, entry.Ctx)
-	if err != nil {
-		return nil, err
-	}
-	startTimeout, err := startTimeoutDuration(selector, entry.StartTimeout)
-	if err != nil {
-		return nil, err
-	}
-
-	llama := &LlamaCppEntry{
-		Lane:         cmp.Or(entry.Lane, DefaultLane),
-		Bin:          cmp.Or(entry.Bin, defaultLlamaServerBin),
-		URL:          cmp.Or(entry.URL, flags.URL),
-		Port:         cmp.Or(flags.Port, portFromSelector(selector)),
-		StartTimeout: startTimeout,
-		StopTimeout:  stopTimeoutDuration(entry.StopTimeout),
-		Slots:        slots,
-		Ctx:          ctx,
-		Flags:        flags.Args,
-	}
-	return llama, nil
+	return nil
 }
 
-func (c *Config) newSDCppEntry(selector string, entry ModelEntry) (*SDCppEntry, error) {
-	if entry.Slots != nil {
-		return nil, fmt.Errorf("model %q: slots is only for type %s", selector, ModelTypeLlamaServer)
-	}
-	if entry.Ctx != nil {
-		return nil, fmt.Errorf("model %q: ctx is only for type %s", selector, ModelTypeLlamaServer)
-	}
-	flags, err := c.inheritFlags(selector, entry.Flags)
-	if err != nil {
-		return nil, err
-	}
-	for _, name := range sortedFlagNames(flags.Args) {
-		if err := validateFlagName(selector, name, ModelTypeSDServer, sdServerReservedFlagGroups); err != nil {
-			return nil, err
+func rejectDuplicates(field string, names []string) error {
+	for i, name := range names {
+		if slices.Contains(names[:i], name) {
+			return fmt.Errorf("%s %q is listed twice", field, name)
 		}
 	}
-	if !hasAnyFlag(flags.Args, sdServerModelFlags) {
-		return nil, fmt.Errorf("model %q: flags need one of %s", selector, strings.Join(sdServerModelFlags, ", "))
-	}
-	startTimeout, err := startTimeoutDuration(selector, entry.StartTimeout)
-	if err != nil {
-		return nil, err
-	}
-
-	sd := &SDCppEntry{
-		Lane:         cmp.Or(entry.Lane, DefaultLane),
-		Bin:          cmp.Or(entry.Bin, defaultSDServerBin),
-		URL:          cmp.Or(entry.URL, flags.URL),
-		Port:         cmp.Or(flags.Port, portFromSelector(selector)),
-		StartTimeout: startTimeout,
-		StopTimeout:  stopTimeoutDuration(entry.StopTimeout),
-		Flags:        flags.Args,
-	}
-	return sd, nil
+	return nil
 }
 
-func (c *Config) inheritFlags(selector string, flags LlamaCppFlags) (LlamaCppFlags, error) {
-	if flags.Inherit == "" {
-		return flags, nil
-	}
-	template, ok := c.Templates[flags.Inherit]
-	if !ok {
-		return LlamaCppFlags{}, fmt.Errorf("template %q not found (used by model %q)", flags.Inherit, selector)
-	}
-	return template.overlay(flags), nil
-}
-
-func hasAnyFlag(flags map[string]any, names []string) bool {
-	for _, name := range names {
-		if value, ok := flags[name]; ok && value != false && value != nil && value != "" {
-			return true
-		}
-	}
-	return false
-}
-
-func startTimeoutDuration(selector string, seconds *int) (time.Duration, error) {
+func secondsOr(field string, seconds *int, fallback time.Duration) (time.Duration, error) {
 	if seconds == nil {
-		return defaultStartTimeout, nil
+		return fallback, nil
 	}
 	if *seconds < 0 {
-		return 0, fmt.Errorf("model %q: start_timeout must be >= 0", selector)
+		return 0, fmt.Errorf("%s must be >= 0", field)
 	}
 	return time.Duration(*seconds) * time.Second, nil
 }
 
-func stopTimeoutDuration(seconds int) time.Duration {
-	if seconds == 0 {
-		return defaultStopTimeout
+func portOr(field string, port *int, fallback int) (int, error) {
+	if port == nil {
+		return fallback, nil
 	}
-	return time.Duration(seconds) * time.Second
+	if *port < 1 || *port > maxPort {
+		return 0, fmt.Errorf("%s must be between 1 and %d", field, maxPort)
+	}
+	return *port, nil
 }
 
-func sortedFlagNames(flags map[string]any) []string {
-	names := make([]string, 0, len(flags))
-	for name := range flags {
-		names = append(names, name)
+func sortedKeys[V any](entries map[string]V) []string {
+	keys := make([]string, 0, len(entries))
+	for key := range entries {
+		keys = append(keys, key)
 	}
-	slices.Sort(names)
-	return names
-}
-
-func validateFlagName(selector string, name string, modelType string, reserved []reservedFlags) error {
-	if !strings.HasPrefix(name, "-") {
-		return fmt.Errorf("model %q: unknown setting %q (%s flags start with - or --)", selector, name, modelType)
-	}
-	for _, group := range reserved {
-		if slices.Contains(group.names, name) {
-			return fmt.Errorf("model %q: flag %s %s", selector, name, group.reason)
-		}
-	}
-	return nil
-}
-
-func slotCount(selector string, slots *int) (int, error) {
-	if slots == nil {
-		return defaultSlots, nil
-	}
-	if *slots < 0 {
-		return 0, fmt.Errorf("model %q: slots must be >= 0", selector)
-	}
-	return *slots, nil
-}
-
-func slotContext(selector string, ctx *int) (int, error) {
-	if ctx == nil {
-		return 0, nil
-	}
-	if *ctx <= 0 {
-		return 0, fmt.Errorf("model %q: ctx must be > 0", selector)
-	}
-	return *ctx, nil
+	slices.Sort(keys)
+	return keys
 }
 
 func validateCORSOrigins(origins []string) error {
@@ -482,7 +504,7 @@ func validateCORSOrigins(origins []string) error {
 			!parsed.ForceQuery && parsed.RawQuery == "" &&
 			parsed.Fragment == ""
 		if !isOrigin {
-			return fmt.Errorf("server: cors_origins entry %q must be %q or scheme://host[:port] such as http://localhost:3000", origin, anyCORSOrigin)
+			return fmt.Errorf("cors_origins entry %q must be %q or scheme://host[:port] such as http://localhost:3000", origin, anyCORSOrigin)
 		}
 	}
 	return nil
