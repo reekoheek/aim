@@ -38,12 +38,27 @@ middlewares:
     max_files: 3                       # 0 = no limit
 
 templates:                             # optional, argument lists shared by local models
-  llama: [
-    --host, "{host}", --port, "{port}",
-    --offline, --no-ui, --no-cors-credentials,
-    --cors-origins, localhost, --log-colors, off,
-    -ngl, 999, -fa, on]
-  spec-mtp: [--spec-type, draft-mtp, --spec-draft-n-max, 3]
+  llama:
+    - "--host"
+    - "${HOST}"
+    - "--port"
+    - "${PORT}"
+    - "--offline"
+    - "--no-ui"
+    - "--no-cors-credentials"
+    - "--cors-origins"
+    - "localhost"
+    - "--log-colors"
+    - "off"
+    - "-ngl"
+    - "999"
+    - "-fa"
+    - "on"
+  spec-mtp:
+    - "--spec-type"
+    - "draft-mtp"
+    - "--spec-draft-n-max"
+    - "3"
 
 providers:
   local-big:                           # one running server at a time
@@ -71,11 +86,19 @@ models:
     bin: llama-server
     middlewares: [llama-slot-cache]
     template: [llama, spec-mtp]
-    args: [
-      -hf, byteshape/Qwen3.6-35B-A3B-MTP-GGUF,
-      -hff, Qwen3.6-35B-A3B-IQ4_XS-4.19bpw.gguf,
-      -np, 2, -c, 256000,              # 2 slots of 128000 tokens each
-      --temp, 0.6, --top-k, 20]
+    args:
+      - "-hf"
+      - "byteshape/Qwen3.6-35B-A3B-MTP-GGUF"
+      - "-hff"
+      - "Qwen3.6-35B-A3B-IQ4_XS-4.19bpw.gguf"
+      - "-np"
+      - "2"
+      - "-c"
+      - "256000"  # 2 slots of 128000 tokens each
+      - "--temp"
+      - "0.6"
+      - "--top-k"
+      - "20"
   openai/gpt-4:
     type: chat-completion
     provider: openai
@@ -131,13 +154,15 @@ A model on a `local` provider is a server that aim starts on demand. A provider 
 |-------|---------|-------------|
 | `bin` | required | Program to run, looked up in `PATH` |
 | `template` | none | One template name or a list, put before `args` in that order |
-| `args` | none | Arguments, passed exactly as written |
+| `args` | none | Arguments, one item per flag or value |
 | `port` | derived from the model name | Port the server listens on, always on `127.0.0.1` |
 | `health_path` | `/health` | Answers 200 once the server is ready |
 | `start_timeout` | 30 | Seconds to wait until the server is ready, 0 = no limit |
 | `middlewares` | none | `llama-slot-cache`, see below |
 
-- `{host}` and `{port}` in arguments are replaced with the address the server must listen on, and `{port}` has to appear at least once. Quote them when they stand alone (`"{port}"`), because YAML reads a bare `{port}` as a map. Everything else, including `~` and `$HOME`, is passed as-is.
+- Every flag and every value is an item of its own: `"-np"` and `"2"`, not `"-np 2"`.
+- aim sets two environment variables for every server, whatever its `bin`: `HOST` (always `127.0.0.1`) and `PORT`. A server that does not read them itself takes them through its arguments, as in `"--port"`, `"${PORT}"`.
+- `${NAME}` in `template` and `args` is replaced with an environment variable: `HOST` and `PORT` as above, anything else from aim's own environment. A variable that is not set stops aim at startup. Write `$${NAME}` for a literal `${NAME}`; `$NAME` and `~` are passed as-is.
 - aim adds no arguments of its own, apart from those of a middleware. For llama-server you probably want `--offline --no-ui --no-cors-credentials --cors-origins localhost --log-colors off`, as in the `llama` template above.
 - When a server has to stop, aim interrupts it and kills it after 30 seconds.
 
@@ -169,13 +194,24 @@ models:
     bin: sd-server
     health_path: /v1/models
     start_timeout: 300
-    args: [
-      --listen-ip, "{host}", --listen-port, "{port}",
-      --diffusion-model, /models/flux1-schnell-q4_k.gguf,
-      --vae, /models/ae.safetensors,
-      --clip_l, /models/clip_l.safetensors,
-      --t5xxl, /models/t5xxl_fp16.safetensors,
-      --cfg-scale, 1.0, --steps, 4, --offload-to-cpu]
+    args:
+      - "--listen-ip"
+      - "${HOST}"
+      - "--listen-port"
+      - "${PORT}"
+      - "--diffusion-model"
+      - "/models/flux1-schnell-q4_k.gguf"
+      - "--vae"
+      - "/models/ae.safetensors"
+      - "--clip_l"
+      - "/models/clip_l.safetensors"
+      - "--t5xxl"
+      - "/models/t5xxl_fp16.safetensors"
+      - "--cfg-scale"
+      - "1.0"
+      - "--steps"
+      - "4"
+      - "--offload-to-cpu"
 ```
 
 #### loom
@@ -190,7 +226,10 @@ models:
     model: muse-glimmer-1.5
     bin: loom-serve
     start_timeout: 120
-    args: [--model=/path/to/glimmer.json, --device=amdgpu, "--listen={host}:{port}"]
+    args:
+      - "--model=/path/to/glimmer.json"
+      - "--device=amdgpu"
+      - "--listen=${HOST}:${PORT}"
 ```
 
 ## Usage
@@ -224,7 +263,13 @@ models:
     provider: local-small
     bin: llama-server
     template: llama
-    args: [-hf, "ggml-org/Julia-1-GGUF:Q8_0", -np, 8, -c, 16384]
+    args:
+      - "-hf"
+      - "ggml-org/Julia-1-GGUF:Q8_0"
+      - "-np"
+      - "8"
+      - "-c"
+      - "16384"
 ```
 
 ### Messages endpoint

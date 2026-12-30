@@ -16,17 +16,18 @@ import (
 )
 
 const (
-	fakeProcessEnv            = "AIM_FAKE_PROCESS"
-	fakeProcessModeServe      = "serve"
-	fakeProcessModeFlood      = "flood"
-	fakeProcessModeHang       = "hang"
-	fakeProcessModeExit       = "exit"
-	fakeFloodBytes            = 200 * 1024
-	fakeProcessOrphanInterval = 100 * time.Millisecond
-	fakeHealthPathFlag        = "--fake-health"
-	fakeHostFlag              = "--fake-host"
-	fakePortFlag              = "--fake-port"
-	startWithin               = 5 * time.Second
+	fakeProcessEnv             = "AIM_FAKE_PROCESS"
+	fakeProcessModeServe       = "serve"
+	fakeProcessModeEnvironment = "environment"
+	fakeProcessModeFlood       = "flood"
+	fakeProcessModeHang        = "hang"
+	fakeProcessModeExit        = "exit"
+	fakeFloodBytes             = 200 * 1024
+	fakeProcessOrphanInterval  = 100 * time.Millisecond
+	fakeHealthPathFlag         = "--fake-health"
+	fakeHostFlag               = "--fake-host"
+	fakePortFlag               = "--fake-port"
+	startWithin                = 5 * time.Second
 )
 
 var testLogger = logger.New("ERROR")
@@ -36,6 +37,9 @@ func TestMain(m *testing.M) {
 	case fakeProcessModeServe:
 		go exitWhenOrphaned(os.Getppid())
 		runFakeServer(os.Args[1:])
+	case fakeProcessModeEnvironment:
+		go exitWhenOrphaned(os.Getppid())
+		runFakeServer([]string{fakeHostFlag, os.Getenv("HOST"), fakePortFlag, os.Getenv("PORT"), fakeHealthPathFlag, "/health"})
 	case fakeProcessModeFlood:
 		go exitWhenOrphaned(os.Getppid())
 		os.Stderr.WriteString(strings.Repeat("x", fakeFloodBytes))
@@ -162,6 +166,21 @@ func TestStart(t *testing.T) {
 				t.Error("process exited after a successful start")
 			}
 		})
+	}
+}
+
+func TestStartSetsHostAndPortVariables(t *testing.T) {
+	t.Setenv(fakeProcessEnv, fakeProcessModeEnvironment)
+	t.Setenv("HOST", "machine-name")
+	t.Setenv("PORT", "1")
+	spec := fakeSpec(t, "/health", "/health")
+	spec.Args = nil
+	spec.StartTimeout = startWithin
+	p := New(spec, testLogger)
+	defer p.Stop(context.Background())
+
+	if err := p.Start(context.Background()); err != nil {
+		t.Errorf("server listening on HOST and PORT did not become ready: %v", err)
 	}
 }
 

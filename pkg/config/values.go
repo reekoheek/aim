@@ -36,8 +36,6 @@ func scalarItems(list *yaml.Node) ([]string, error) {
 	for _, item := range list.Content {
 		item = dereference(item)
 		switch {
-		case item.Kind == yaml.MappingNode && len(item.Content) > 0:
-			return nil, fmt.Errorf("line %d: list item must be plain text, quote placeholders such as \"{%s}\"", item.Line, item.Content[0].Value)
 		case item.Kind != yaml.ScalarNode:
 			return nil, fmt.Errorf("line %d: list item must be plain text", item.Line)
 		case item.ShortTag() == nullTag:

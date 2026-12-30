@@ -6,8 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"path/filepath"
-	"strconv"
-	"strings"
+	"slices"
 	"time"
 
 	"github.com/reekoheek/aim/internal/logger"
@@ -18,11 +17,7 @@ import (
 	"github.com/reekoheek/aim/pkg/strategy/forwarder"
 )
 
-const (
-	hostPlaceholder = "{host}"
-	portPlaceholder = "{port}"
-	stopTimeout     = 30 * time.Second
-)
+const stopTimeout = 30 * time.Second
 
 type Spec struct {
 	Selector     string
@@ -36,18 +31,6 @@ type Spec struct {
 	Middlewares  []middleware.Factory
 }
 
-func (s Spec) resolvedArgs() []string {
-	replacer := strings.NewReplacer(
-		hostPlaceholder, process.DefaultHost,
-		portPlaceholder, strconv.Itoa(s.Port),
-	)
-	args := make([]string, len(s.Args))
-	for i, arg := range s.Args {
-		args[i] = replacer.Replace(arg)
-	}
-	return args
-}
-
 type server struct {
 	process     *process.Process
 	model       string
@@ -55,7 +38,7 @@ type server struct {
 }
 
 func prepareServer(spec Spec, l *logger.Logger) (*server, error) {
-	args := spec.resolvedArgs()
+	args := slices.Clone(spec.Args)
 	middlewares := make([]middleware.Middleware, 0, len(spec.Middlewares))
 	for _, newMiddleware := range spec.Middlewares {
 		m := newMiddleware()

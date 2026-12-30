@@ -128,12 +128,13 @@ func newFakeSpec(t *testing.T, selector string) Spec {
 	t.Helper()
 	t.Setenv(fakeServerEnv, fakeServerModeServe)
 	t.Setenv(fakeServerLogEnv, filepath.Join(t.TempDir(), "received.log"))
+	port := freePort(t)
 	return Spec{
 		Selector:     selector,
 		Lane:         lane.Spec{Name: testLane},
 		Bin:          os.Args[0],
-		Args:         []string{fakeListenFlag + "{host}:{port}"},
-		Port:         freePort(t),
+		Args:         []string{fmt.Sprintf("%s127.0.0.1:%d", fakeListenFlag, port)},
+		Port:         port,
 		HealthPath:   fakeHealthPath,
 		StartTimeout: startWithin,
 	}
@@ -195,30 +196,6 @@ func (m *fakeMiddleware) Wrap(path string, next strategy.Strategy) strategy.Stra
 		m.record("handle " + body.Model)
 		next.Handle(ctx, w, req)
 	})
-}
-
-func TestResolvedArgs(t *testing.T) {
-	tests := []struct {
-		name string
-		args []string
-		want []string
-	}{
-		{name: "standalone placeholders", args: []string{"--host", "{host}", "--port", "{port}"}, want: []string{"--host", "127.0.0.1", "--port", "8090"}},
-		{name: "placeholders inside a value", args: []string{"--listen={host}:{port}"}, want: []string{"--listen=127.0.0.1:8090"}},
-		{name: "everything else is literal", args: []string{"{model}", "{}", "~/m.gguf", "$HOME", `{"a":1}`}, want: []string{"{model}", "{}", "~/m.gguf", "$HOME", `{"a":1}`}},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			original := slices.Clone(tt.args)
-			if got := (Spec{Port: 8090, Args: tt.args}).resolvedArgs(); !slices.Equal(got, tt.want) {
-				t.Errorf("got %q, want %q", got, tt.want)
-			}
-			if !slices.Equal(tt.args, original) {
-				t.Errorf("configured args changed to %q", tt.args)
-			}
-		})
-	}
 }
 
 func TestMiddlewareLifecycle(t *testing.T) {

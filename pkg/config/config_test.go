@@ -14,7 +14,7 @@ aim: { host: 0.0.0.0, port: 8080, idle_timeout: 300, cors_origins: ['*'] }
 middlewares:
   llama-slot-cache: { path: /var/cache/aim/slots, expiration: 1h, max_files: 8 }
 templates:
-  llama: [--host, "{host}", --port, "{port}", -ngl, 999]
+  llama: [--host, "127.0.0.1", --port, "${PORT}", -ngl, 999]
   spec-mtp: [--spec-type, draft-mtp, --spec-draft-n-max, 3]
 providers:
   local-big: { type: local }
@@ -33,7 +33,7 @@ models:
     provider: local-big
     bin: sd-server
     health_path: /v1/models
-    args: [--listen-ip, "{host}", --listen-port, "{port}", --diffusion-model, /models/flux.gguf]
+    args: [--listen-ip, "127.0.0.1", --listen-port, "${PORT}", --diffusion-model, /models/flux.gguf]
   loom-glimmer:
     type: chat-completion
     provider: local-big
@@ -41,7 +41,7 @@ models:
     bin: loom-serve
     port: 8090
     start_timeout: 120
-    args: [--model=/path/glimmer.json, "--listen={host}:{port}"]
+    args: [--model=/path/glimmer.json, "--listen=127.0.0.1:${PORT}"]
   openai/gpt-4: { type: chat-completion, provider: openai, model: gpt-4 }
 `
 
@@ -86,7 +86,7 @@ func TestLoadExample(t *testing.T) {
 				Provider: "local-big",
 				Bin:      "llama-server",
 				Args: []string{
-					"--host", "{host}", "--port", "{port}", "-ngl", "999",
+					"--host", "127.0.0.1", "--port", "48008", "-ngl", "999",
 					"--spec-type", "draft-mtp", "--spec-draft-n-max", "3",
 					"-hf", "org/repo", "-np", "2", "-c", "256000",
 				},
@@ -100,7 +100,7 @@ func TestLoadExample(t *testing.T) {
 				Types:        []string{ModelTypeImage},
 				Provider:     "local-big",
 				Bin:          "sd-server",
-				Args:         []string{"--listen-ip", "{host}", "--listen-port", "{port}", "--diffusion-model", "/models/flux.gguf"},
+				Args:         []string{"--listen-ip", "127.0.0.1", "--listen-port", "16411", "--diffusion-model", "/models/flux.gguf"},
 				Port:         16411,
 				HealthPath:   "/v1/models",
 				StartTimeout: 30 * time.Second,
@@ -110,7 +110,7 @@ func TestLoadExample(t *testing.T) {
 				Provider:     "local-big",
 				Model:        "muse-glimmer-1.5",
 				Bin:          "loom-serve",
-				Args:         []string{"--model=/path/glimmer.json", "--listen={host}:{port}"},
+				Args:         []string{"--model=/path/glimmer.json", "--listen=127.0.0.1:8090"},
 				Port:         8090,
 				HealthPath:   "/health",
 				StartTimeout: 2 * time.Minute,
@@ -150,7 +150,7 @@ func TestLoadZeroMeansUnlimited(t *testing.T) {
 aim: { idle_timeout: 0 }
 middlewares: { llama-slot-cache: { expiration: 0, max_files: 0 } }
 providers: { inherits: { type: local }, overrides: { type: local, idle_timeout: 60 } }
-models: { m: { type: image, provider: inherits, bin: sd, start_timeout: 0, args: ["{port}"] } }
+models: { m: { type: image, provider: inherits, bin: sd, start_timeout: 0, args: ["${PORT}"] } }
 `)
 	if err != nil {
 		t.Fatal(err)
@@ -195,17 +195,16 @@ func TestLoadRejectsInvalidSettings(t *testing.T) {
 		{"duplicate model type", localModel("type: [image, image]"), `type "image" is listed twice`},
 		{"model without provider", "models: { m: { type: image } }", "provider is empty"},
 		{"missing provider", "models: { m: { type: image, provider: p } }", `provider "p" not found`},
-		{"local without bin", localModel(`type: image` + "\n" + `args: ["{port}"]`), "bin is empty"},
-		{"local without port placeholder", localModel("type: image\nbin: x\nargs: [--port, 80]"), `args need "{port}"`},
-		{"health path without slash", localModel("type: image\nbin: x\nhealth_path: health\nargs: [\"{port}\"]"), "must start with /"},
-		{"negative start timeout", localModel("type: image\nbin: x\nstart_timeout: -1\nargs: [\"{port}\"]"), "start_timeout must be >= 0"},
-		{"model port out of range", localModel("type: image\nbin: x\nport: 70000\nargs: [\"{port}\"]"), "port must be between 1 and 65535"},
-		{"model port zero", localModel("type: image\nbin: x\nport: 0\nargs: [\"{port}\"]"), "port must be between 1 and 65535"},
+		{"local without bin", localModel(`type: image` + "\n" + `args: ["${PORT}"]`), "bin is empty"},
+		{"health path without slash", localModel("type: image\nbin: x\nhealth_path: health\nargs: [\"${PORT}\"]"), "must start with /"},
+		{"negative start timeout", localModel("type: image\nbin: x\nstart_timeout: -1\nargs: [\"${PORT}\"]"), "start_timeout must be >= 0"},
+		{"model port out of range", localModel("type: image\nbin: x\nport: 70000\nargs: [\"${PORT}\"]"), "port must be between 1 and 65535"},
+		{"model port zero", localModel("type: image\nbin: x\nport: 0\nargs: [\"${PORT}\"]"), "port must be between 1 and 65535"},
 		{"missing template", localModel("type: image\nbin: x\ntemplate: t"), `template "t" not found`},
 		{"duplicate template", localModel("type: image\nbin: x\ntemplate: [t, t]"), `template "t" is listed twice`},
-		{"missing middleware", localModel("type: image\nbin: x\nmiddlewares: [cache]\nargs: [\"{port}\"]"), `middleware "cache" not found`},
-		{"duplicate middleware", localModel("type: image\nbin: x\nmiddlewares: [a, a]\nargs: [\"{port}\"]"), `middleware "a" is listed twice`},
-		{"empty middleware", localModel("type: image\nbin: x\nmiddlewares: [null]\nargs: [\"{port}\"]"), "list item is empty"},
+		{"missing middleware", localModel("type: image\nbin: x\nmiddlewares: [cache]\nargs: [\"${PORT}\"]"), `middleware "cache" not found`},
+		{"duplicate middleware", localModel("type: image\nbin: x\nmiddlewares: [a, a]\nargs: [\"${PORT}\"]"), `middleware "a" is listed twice`},
+		{"empty middleware", localModel("type: image\nbin: x\nmiddlewares: [null]\nargs: [\"${PORT}\"]"), "list item is empty"},
 	}
 
 	for _, tt := range tests {
@@ -254,7 +253,7 @@ func TestLoadModelTypesPerProvider(t *testing.T) {
 					provider += ", base_url: http://host/v1"
 				}
 				if providerType == ProviderTypeLocal {
-					model += `, bin: x, args: ["{port}"]`
+					model += `, bin: x, args: ["${PORT}"]`
 				}
 				_, err := loadText(t, "providers: { p: { "+provider+" } }\nmodels: { m: { "+model+" } }")
 
@@ -311,8 +310,8 @@ func TestLoadPortConflicts(t *testing.T) {
 aim: { port: 9000 }
 providers: { gpu: { type: local }, cpu: { type: local } }
 models:
-  a: { type: image, provider: gpu, bin: x, args: ["{port}"], port: PORT_A }
-  b: { type: image, provider: PROVIDER_B, bin: x, args: ["{port}"], port: PORT_B }
+  a: { type: image, provider: gpu, bin: x, args: ["${PORT}"], port: PORT_A }
+  b: { type: image, provider: PROVIDER_B, bin: x, args: ["${PORT}"], port: PORT_B }
 `
 	tests := []struct {
 		name      string
@@ -344,17 +343,17 @@ models:
 
 func TestTemplatedArgsDoNotLeakBetweenModels(t *testing.T) {
 	got, err := loadText(t, `
-templates: { base: ["{port}", a, b] }
+templates: { base: ["${PORT}", a, b] }
 providers: { gpu: { type: local } }
 models:
-  first: { type: image, provider: gpu, bin: x, template: base, args: [first] }
-  second: { type: image, provider: gpu, bin: x, template: base, args: [second] }
+  first: { port: 1, type: image, provider: gpu, bin: x, template: base, args: [first] }
+  second: { port: 2, type: image, provider: gpu, bin: x, template: base, args: [second] }
 `)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, selector := range []string{"first", "second"} {
-		if want := []string{"{port}", "a", "b", selector}; !reflect.DeepEqual(got.Models[selector].Args, want) {
+	for selector, port := range map[string]string{"first": "1", "second": "2"} {
+		if want := []string{port, "a", "b", selector}; !reflect.DeepEqual(got.Models[selector].Args, want) {
 			t.Errorf("%s args %q, want %q", selector, got.Models[selector].Args, want)
 		}
 	}

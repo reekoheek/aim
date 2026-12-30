@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -88,12 +89,13 @@ func freePort(t *testing.T) int {
 func fakeModel(t *testing.T, provider string, types ...string) config.Model {
 	t.Helper()
 	t.Setenv(fakeServerEnv, fakeServerModeServe)
+	port := freePort(t)
 	return config.Model{
 		Types:        types,
 		Provider:     provider,
 		Bin:          os.Args[0],
-		Args:         []string{fakeListenFlag + "{host}:{port}"},
-		Port:         freePort(t),
+		Args:         []string{fmt.Sprintf("%s127.0.0.1:%d", fakeListenFlag, port)},
+		Port:         port,
 		HealthPath:   "/health",
 		StartTimeout: waitTimeout,
 	}

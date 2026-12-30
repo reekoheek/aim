@@ -18,7 +18,7 @@ func TestOneOrMany(t *testing.T) {
 		{text: "[a, b]", want: []string{"a", "b"}},
 		{text: "[]", want: []string{}},
 		{text: "[a, null]", wantErr: `line 1: list item is empty, quote it if "null" is meant literally`},
-		{text: "{a: b}", wantErr: `line 1: list item must be plain text, quote placeholders such as "{a}"`},
+		{text: "{a: b}", wantErr: `line 1: list item must be plain text`},
 	}
 
 	for _, tt := range tests {
@@ -39,9 +39,9 @@ func TestTextList(t *testing.T) {
 		want    []string
 		wantErr string
 	}{
-		{name: "values keep their spelling", text: `[-ngl, 999, --temp, 1.0, -fa, on, true, "{host}", ~/x]`, want: []string{"-ngl", "999", "--temp", "1.0", "-fa", "on", "true", "{host}", "~/x"}},
+		{name: "values keep their spelling", text: `[-ngl, 999, --temp, 1.0, -fa, on, true, "${PORT}", ~/x]`, want: []string{"-ngl", "999", "--temp", "1.0", "-fa", "on", "true", "${PORT}", "~/x"}},
 		{name: "quoted empty text", text: `[""]`, want: []string{""}},
-		{name: "unquoted placeholder", text: "[--host, {host}]", wantErr: `line 1: list item must be plain text, quote placeholders such as "{host}"`},
+		{name: "map item", text: "[--host, {host}]", wantErr: `line 1: list item must be plain text`},
 		{name: "empty map", text: "[{}]", wantErr: "line 1: list item must be plain text"},
 		{name: "nested list", text: "[[a]]", wantErr: "line 1: list item must be plain text"},
 		{name: "empty item", text: "- a\n-\n", wantErr: `line 2: list item is empty, quote it if "" is meant literally`},

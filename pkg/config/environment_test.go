@@ -1,0 +1,55 @@
+package config
+
+import (
+	"slices"
+	"testing"
+)
+
+func TestExpandArgs(t *testing.T) {
+	t.Setenv("HOST", "machine-name")
+	t.Setenv("PORT", "1")
+	t.Setenv("AIM_TEST_DIR", "/models")
+	t.Setenv("AIM_TEST_EMPTY", "")
+	tests := []struct {
+		name    string
+		arg     string
+		want    string
+		wantErr string
+	}{
+		{name: "host set by aim wins", arg: "${HOST}", want: "127.0.0.1"},
+		{name: "port set by aim wins", arg: "${PORT}", want: "8090"},
+		{name: "several inside a value", arg: "--listen=${HOST}:${PORT}", want: "--listen=127.0.0.1:8090"},
+		{name: "environment of aim", arg: "${AIM_TEST_DIR}/m.gguf", want: "/models/m.gguf"},
+		{name: "empty variable", arg: "a${AIM_TEST_EMPTY}b", want: "ab"},
+		{name: "escaped", arg: "$${PORT}", want: "${PORT}"},
+		{name: "without braces", arg: "$PORT ~ $", want: "$PORT ~ $"},
+		{name: "braces without dollar", arg: `{port} {"a":1}`, want: `{port} {"a":1}`},
+		{name: "unclosed", arg: "${PORT", want: "${PORT"},
+		{name: "unset variable", arg: "x${AIM_TEST_UNSET}", wantErr: `argument "x${AIM_TEST_UNSET}": environment variable AIM_TEST_UNSET is not set`},
+		{name: "default value syntax", arg: "${PORT:-1}", wantErr: `argument "${PORT:-1}": "PORT:-1" is not an environment variable name, write $${ for a literal ${`},
+		{name: "empty name", arg: "${}", wantErr: `argument "${}": "" is not an environment variable name, write $${ for a literal ${`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			args := []string{tt.arg}
+			got, err := expandArgs(args, 8090)
+			if args[0] != tt.arg {
+				t.Errorf("configured argument changed to %q", args[0])
+			}
+			if tt.wantErr != "" {
+				if err == nil || err.Error() != tt.wantErr {
+					t.Errorf("error %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil || !slices.Equal(got, []string{tt.want}) {
+				t.Errorf("got %q, %v, want %q", got, err, tt.want)
+			}
+		})
+	}
+}
+
+func TestLoadRejectsUnsetVariable(t *testing.T) {
+	expectLoadError(t, localModel("type: image\nbin: x\nargs: [\"${AIM_TEST_UNSET}\"]"), `model "m": argument "${AIM_TEST_UNSET}": environment variable AIM_TEST_UNSET is not set`)
+}

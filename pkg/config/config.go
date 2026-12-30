@@ -44,7 +44,6 @@ const (
 	firstSelectorPort     = 10000
 	selectorPortRange     = 55536
 	maxPort               = 65535
-	portPlaceholder       = "{port}"
 	anyCORSOrigin         = "*"
 )
 
@@ -369,14 +368,15 @@ func (d document) resolveLocalModel(cfg *Config, selector string, model Model) (
 	if m.Bin == "" {
 		return Model{}, errors.New("bin is empty")
 	}
-	args, err := d.templatedArgs(m)
+	port, err := portOr("port", m.Port, portFromSelector(selector))
 	if err != nil {
 		return Model{}, err
 	}
-	if !slices.ContainsFunc(args, func(arg string) bool { return strings.Contains(arg, portPlaceholder) }) {
-		return Model{}, fmt.Errorf("args need %q so the server listens where aim expects it", portPlaceholder)
+	templated, err := d.templatedArgs(m)
+	if err != nil {
+		return Model{}, err
 	}
-	port, err := portOr("port", m.Port, portFromSelector(selector))
+	args, err := expandArgs(templated, port)
 	if err != nil {
 		return Model{}, err
 	}

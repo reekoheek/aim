@@ -21,6 +21,8 @@ import (
 
 const (
 	DefaultHost         = "127.0.0.1"
+	HostVariable        = "HOST"
+	PortVariable        = "PORT"
 	healthPollInterval  = 500 * time.Millisecond
 	healthCheckTimeout  = 5 * time.Second
 	defaultStopTimeout  = 5 * time.Second
@@ -85,6 +87,7 @@ func (p *Process) Start(ctx context.Context) error {
 	ln.Close()
 
 	p.cmd = exec.CommandContext(context.Background(), binPath, p.spec.Args...)
+	p.cmd.Env = append(os.Environ(), HostVariable+"="+p.spec.Host, PortVariable+"="+strconv.Itoa(p.spec.Port))
 	p.cmd.Stdout = os.Stdout
 	stderr, err := p.cmd.StderrPipe()
 	if err != nil {

@@ -55,7 +55,7 @@ func TestSlotCacheParallelSlots(t *testing.T) {
 
 func TestLoadChecksSlotCacheFlagsFromTemplate(t *testing.T) {
 	expectLoadError(t, `
-templates: { base: ["{port}", -np, 1, --slot-save-path, /x] }
+templates: { base: ["${PORT}", -np, 1, --slot-save-path, /x] }
 providers: { gpu: { type: local } }
 models: { m: { type: chat-completion, provider: gpu, bin: x, template: base, middlewares: [llama-slot-cache] } }
 `, `model "m": middleware "llama-slot-cache": sets --slot-save-path itself`)
@@ -65,8 +65,8 @@ func TestLoadNeedsKnownSlotPathOnlyWhenUsed(t *testing.T) {
 	for _, name := range []string{"HOME", "XDG_CACHE_HOME", "LocalAppData"} {
 		t.Setenv(name, "")
 	}
-	if _, err := loadText(t, localModel("type: chat-completion\nbin: x\nargs: [\"{port}\"]")); err != nil {
+	if _, err := loadText(t, localModel("type: chat-completion\nbin: x\nargs: [\"${PORT}\"]")); err != nil {
 		t.Errorf("model without the middleware rejected: %v", err)
 	}
-	expectLoadError(t, localModel("type: chat-completion\nbin: x\nmiddlewares: [llama-slot-cache]\nargs: [\"{port}\", -np, 1]"), "user cache folder is unknown")
+	expectLoadError(t, localModel("type: chat-completion\nbin: x\nmiddlewares: [llama-slot-cache]\nargs: [\"${PORT}\", -np, 1]"), "user cache folder is unknown")
 }
