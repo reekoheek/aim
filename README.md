@@ -164,6 +164,7 @@ A model on a `local` provider is a server that aim starts on demand. A provider 
 - aim sets two environment variables for every server, whatever its `bin`: `HOST` (always `127.0.0.1`) and `PORT`. A server that does not read them itself takes them through its arguments, as in `"--port"`, `"${PORT}"`.
 - `${NAME}` in `template` and `args` is replaced with an environment variable: `HOST` and `PORT` as above, anything else from aim's own environment. A variable that is not set stops aim at startup. Write `$${NAME}` for a literal `${NAME}`; `$NAME` and `~` are passed as-is.
 - aim adds no arguments of its own, apart from those of a middleware. For llama-server you probably want `--offline --no-ui --no-cors-credentials --cors-origins localhost --log-colors off`, as in the `llama` template above.
+- Under systemd `~/.local/bin` is usually not on `PATH`: set `bin` to an absolute path, or add `Environment=PATH=/home/me/.local/bin:/usr/bin:/bin` to the unit.
 - When a server has to stop, aim interrupts it and kills it after 30 seconds.
 
 #### llama-server
@@ -339,7 +340,6 @@ Native support for **Linux**, **macOS**, and **Windows**. Pure Go, no `cgo`, no 
 | Command | Description |
 |---------|-------------|
 | `aim serve` | Start the server |
-| `aim backend <llama.cpp\|sd.cpp> <ls\|install>` | Install and list prebuilt backends (see [Backends](#backends)) |
 | `aim --version` | Show version |
 | `aim --help` | Show help |
 
@@ -350,68 +350,13 @@ Native support for **Linux**, **macOS**, and **Windows**. Pure Go, no `cgo`, no 
 | `-c, --config` | Config file path (default: `.aim.yaml` in CWD) |
 | `-h, --help` | Show help |
 
-## Backends
-
-`aim backend` installs and lists prebuilt [llama.cpp](https://github.com/ggml-org/llama.cpp) and [sd.cpp](https://github.com/leejet/stable-diffusion.cpp) (stable-diffusion.cpp) releases from GitHub. Backend names are the upstream project names; there are no aliases.
-
-```sh
-aim backend llama.cpp install                   # newest build, variant of the active build or vulkan
-aim backend llama.cpp install b6500 --variant rocm
-aim backend llama.cpp install v1.2.3 --dry-run  # prints the resolved asset URL only
-aim backend llama.cpp install b6500 -f          # download again even if already installed
-aim backend sd.cpp install 412 --variant cpu    # master-412-<sha>
-aim backend llama.cpp ls                        # installed builds + upstream releases
-aim backend llama.cpp ls -l                     # local only, no network
-```
-
-`install` downloads the build, switches to it and removes the other builds it manages; a build that is already installed is not downloaded again unless `-f/--force` is given; folders it did not install are never touched. The channel is always `dev` (nightly): there is no separate stable install.
-
-Versions:
-
-| Backend | `latest` / `dev` / no version | Specific |
-|---------|-------------------------------|----------|
-| llama.cpp | newest `bNNNNN` | `vX.Y.Z` (or `X.Y.Z`), resolved to its `bNNNNN` build through `nightly-tag.txt`; `bNNNNN` (or `NNNNN`) |
-| sd.cpp | newest `master-NNNN-<sha>` | `master-NNNN-<sha>` or `NNNN` |
-
-`--variant` picks the prebuilt: `vulkan`, `rocm`, `cpu`, `cuda` for both, `sycl` for llama.cpp and `metal` on macOS. Without it `install` keeps the variant of the active build, or uses `vulkan` (`metal` on macOS) when nothing is active. When upstream publishes several ROCm/CUDA versions the newest one is picked. When a tag has no asset for the variant on your OS/arch, the error lists the newest tags that do. Windows CUDA builds also need upstream's separate `cudart-*` archive, which `aim backend` does not install.
-
-| Subcommand | Flags |
-|------------|-------|
-| `ls` | `-n N` upstream builds to show (default 10), `-a/--all` (40), `-l/--local` installed only, no network |
-| `install [VERSION]` | `--variant`, `--dry-run` print the resolved asset URL only, `-f/--force` download again even if already installed |
-
-Layout:
-
-```
-<user data dir>/
-  llama.cpp/
-    b6500-vulkan/        llama-server, libggml-*.so, .aim-stamp
-    current -> b6500-vulkan
-  sd.cpp/
-    master-412-abc123-vulkan/
-    current -> master-412-abc123-vulkan
-~/.local/bin/llama-server -> <root>/llama.cpp/current/llama-server
-~/.local/bin/sd-server    -> <root>/sd.cpp/current/sd-server
-```
-
-- The user data dir is `$XDG_DATA_HOME` or `~/.local/share` on Linux, `~/Library/Application Support` on macOS and `%LocalAppData%` on Windows. Each backend has its own root and `current`, so the `libggml-*.so` files of the two never mix.
-- `--root` (or `AIM_LLAMA_CPP_ROOT` / `AIM_SD_CPP_ROOT`) points a backend at another root. The default llama.cpp root on Linux (`~/.local/share/llama.cpp`) is the same folder `llama-manager` uses, so its `llama-bNNNNN-<variant>` builds are listed and switchable as-is.
-- Downloads are staged inside the root (never the system temp dir), extracted, checked for the main binary and then renamed into place. After the swap, `install` removes the other build folders it manages; folders it did not install are never touched.
-- On Linux and macOS only the backend's own binaries (`llama-server`, `llama-cli`, … / `sd-server`, `sd-cli`) are symlinked into the bin dir (`--bin-dir`, `AIM_BIN_DIR`, default `~/.local/bin`) through `current`; scripts and shared libraries are not. Stale links are removed only when they point into the same backend's root, and real files are never replaced.
-- On Windows `current` is a plain file naming the active folder (no symlink privileges needed), and `install` prints the binary path to put in `bin`.
-- `GITHUB_TOKEN` or `GH_TOKEN` is sent to the GitHub API when set, which raises the rate limit.
-
-Nothing is restarted. A model with `bin: llama-server` or `bin: sd-server` runs the one from `PATH`, so `aim serve` uses the new build the next time it starts the server. Under systemd `~/.local/bin` is usually not on `PATH`: set `bin` to an absolute path (e.g. `/home/me/.local/bin/llama-server` or `<root>/llama.cpp/current/llama-server`), or add `Environment=PATH=/home/me/.local/bin:/usr/bin:/bin` to the unit.
-
 ## Structure
 
 ```
 aim/
-├── cmd/aim/                        # CLI: `aim serve`, `aim backend`
+├── cmd/aim/                        # CLI: `aim serve`
 ├── internal/cors/                  # CORS handling
 ├── internal/logger/                # Logging
-├── internal/manager/               # Backend ls/install
-├── pkg/backend/                    # Backend descriptors (llama.cpp, sd.cpp)
 ├── pkg/config/                     # YAML config: schema, defaults, validation
 ├── pkg/lane/                       # One running process per lane, swaps and idle stop
 ├── pkg/process/                    # Starting, watching and stopping a server process

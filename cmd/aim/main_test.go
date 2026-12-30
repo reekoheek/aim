@@ -38,6 +38,11 @@ func TestNewRootCmd(t *testing.T) {
 			args:    []string{"daemon"},
 			wantErr: true,
 		},
+		{
+			name:    "rejects removed backend subcommand",
+			args:    []string{"backend", "llama.cpp", "ls"},
+			wantErr: true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -46,7 +51,7 @@ func TestNewRootCmd(t *testing.T) {
 			cmd := newRootCmd(func(cfgFile string) error {
 				serveCalled = true
 				return nil
-			}, backendDependencies{})
+			})
 			var output bytes.Buffer
 			cmd.SetOut(&output)
 			cmd.SetErr(&output)
