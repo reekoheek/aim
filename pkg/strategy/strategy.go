@@ -76,6 +76,17 @@ func (r *Request) BodyFields() (map[string]json.RawMessage, error) {
 	return fields, nil
 }
 
+func (r *Request) WithModel(model string) (*Request, error) {
+	fields, err := r.BodyFields()
+	if err != nil {
+		return nil, err
+	}
+	fields["model"], _ = json.Marshal(model)
+	renamed := *r
+	renamed.Body, _ = json.Marshal(fields)
+	return &renamed, nil
+}
+
 func (r *Request) WriteError(w http.ResponseWriter, status int, errorType string, message string) {
 	errorWriter := r.Errors
 	if errorWriter == nil {

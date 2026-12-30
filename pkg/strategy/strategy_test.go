@@ -133,3 +133,40 @@ func TestFuncHandlePassesRequestThrough(t *testing.T) {
 		t.Errorf("request %+v, want %+v", got, want)
 	}
 }
+
+func TestRequestWithModel(t *testing.T) {
+	tests := []struct {
+		name    string
+		body    string
+		want    string
+		wantErr error
+	}{
+		{name: "model is replaced and other values kept", body: `{"model":"a","seed":9007199254740993}`, want: `{"model":"upstream","seed":9007199254740993}`},
+		{name: "missing model is added", body: `{}`, want: `{"model":"upstream"}`},
+		{name: "body is not a JSON object", body: `hello`, wantErr: ErrBodyNotJSONObject},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := &Request{Body: []byte(tt.body), Query: "beta=true"}
+
+			got, err := req.WithModel("upstream")
+
+			if string(req.Body) != tt.body {
+				t.Errorf("original body changed to %s", req.Body)
+			}
+			if tt.wantErr != nil {
+				if !errors.Is(err, tt.wantErr) {
+					t.Errorf("error %v, want %v", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got.Body) != tt.want || got.Query != req.Query {
+				t.Errorf("body %s query %q, want %s query %q", got.Body, got.Query, tt.want, req.Query)
+			}
+		})
+	}
+}
