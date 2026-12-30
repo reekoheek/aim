@@ -18,8 +18,10 @@ import (
 const (
 	fakeProcessEnv            = "AIM_FAKE_PROCESS"
 	fakeProcessModeServe      = "serve"
+	fakeProcessModeFlood      = "flood"
 	fakeProcessModeHang       = "hang"
 	fakeProcessModeExit       = "exit"
+	fakeFloodBytes            = 200 * 1024
 	fakeProcessOrphanInterval = 100 * time.Millisecond
 	fakeHealthPathFlag        = "--fake-health"
 	fakeHostFlag              = "--fake-host"
@@ -33,6 +35,10 @@ func TestMain(m *testing.M) {
 	switch os.Getenv(fakeProcessEnv) {
 	case fakeProcessModeServe:
 		go exitWhenOrphaned(os.Getppid())
+		runFakeServer(os.Args[1:])
+	case fakeProcessModeFlood:
+		go exitWhenOrphaned(os.Getppid())
+		os.Stderr.WriteString(strings.Repeat("x", fakeFloodBytes))
 		runFakeServer(os.Args[1:])
 	case fakeProcessModeHang:
 		exitWhenOrphaned(os.Getppid())
@@ -125,6 +131,7 @@ func TestStart(t *testing.T) {
 		{name: "ready on health path", mode: fakeProcessModeServe, healthPath: "/health", servedHealth: "/health", startTimeout: startWithin},
 		{name: "ready on another health path", mode: fakeProcessModeServe, healthPath: "/v1/models", servedHealth: "/v1/models", startTimeout: startWithin},
 		{name: "unlimited start timeout still becomes ready", mode: fakeProcessModeServe, healthPath: "/health", servedHealth: "/health", startTimeout: unlimitedStartAfter},
+		{name: "ready after a huge stderr line without newline", mode: fakeProcessModeFlood, healthPath: "/health", servedHealth: "/health", startTimeout: startWithin},
 		{name: "health path never answers ok", mode: fakeProcessModeServe, healthPath: "/health", servedHealth: "/other", startTimeout: time.Second, wantErr: "did not become ready within 1s"},
 		{name: "process exits during startup", mode: fakeProcessModeExit, healthPath: "/health", startTimeout: startWithin, wantErr: "server exited during startup"},
 		{name: "binary not found", mode: fakeProcessModeServe, startTimeout: startWithin, missingBin: true, wantErr: "fake server binary"},

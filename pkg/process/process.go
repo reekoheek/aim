@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -25,6 +26,7 @@ const (
 	healthCheckTimeout  = 5 * time.Second
 	defaultStopTimeout  = 5 * time.Second
 	unlimitedStartAfter = 0
+	maxLogLineBytes     = 64 * 1024
 )
 
 type Spec struct {
@@ -95,14 +97,7 @@ func (p *Process) Start(ctx context.Context) error {
 	logDone := make(chan struct{})
 	go func() {
 		defer close(logDone)
-		scanner := bufio.NewScanner(stderr)
-		for scanner.Scan() {
-			line := scanner.Text()
-			if p.isMuted(line) {
-				continue
-			}
-			p.logger.Info(p.spec.Selector, slog.String("msg", line))
-		}
+		p.logLines(stderr)
 	}()
 
 	if err := p.cmd.Start(); err != nil {
@@ -127,6 +122,19 @@ func (p *Process) Start(ctx context.Context) error {
 
 	p.started = true
 	return nil
+}
+
+func (p *Process) logLines(output io.Reader) {
+	reader := bufio.NewReaderSize(output, maxLogLineBytes)
+	for {
+		line, _, err := reader.ReadLine()
+		if err != nil {
+			return
+		}
+		if text := string(line); !p.isMuted(text) {
+			p.logger.Info(p.spec.Selector, slog.String("msg", text))
+		}
+	}
 }
 
 func (p *Process) isMuted(line string) bool {
