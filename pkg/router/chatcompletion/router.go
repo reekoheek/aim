@@ -2,33 +2,23 @@ package chatcompletion
 
 import (
 	"encoding/json"
-	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 
 	"github.com/reekoheek/aim/internal/logger"
-	"github.com/reekoheek/aim/pkg/config"
-	"github.com/reekoheek/aim/pkg/lane"
 	"github.com/reekoheek/aim/pkg/strategy"
-	"github.com/reekoheek/aim/pkg/strategy/chatcompletion"
-	"github.com/reekoheek/aim/pkg/strategy/llamaserver"
 )
 
 const modelParam = "model"
 
 type Router struct {
-	cfg        *config.Config
-	logger     *logger.Logger
-	supervisor *lane.Supervisor
+	resolver strategy.Resolver
+	logger   *logger.Logger
 }
 
-func New(cfg *config.Config, l *logger.Logger, supervisor *lane.Supervisor) *Router {
-	return &Router{
-		cfg:        cfg,
-		logger:     l,
-		supervisor: supervisor,
-	}
+func New(resolver strategy.Resolver, l *logger.Logger) *Router {
+	return &Router{resolver: resolver, logger: l}
 }
 
 func (r *Router) Handler(w http.ResponseWriter, req *http.Request) {
@@ -55,15 +45,9 @@ func (r *Router) handleCompletion(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	entry, err := r.cfg.ResolveModel(completionReq.Model)
+	s, err := r.resolver.Strategy(completionReq.Model, strategy.ChatCompletionsPath)
 	if err != nil {
 		r.logger.LogError("failed to resolve model", err, slog.String("model", completionReq.Model))
-		strategy.WriteParamError(w, http.StatusBadRequest, strategy.ErrorTypeInvalidRequest, modelParam, err.Error())
-		return
-	}
-
-	s, err := r.newStrategy(completionReq.Model, entry)
-	if err != nil {
 		strategy.WriteParamError(w, http.StatusBadRequest, strategy.ErrorTypeInvalidRequest, modelParam, err.Error())
 		return
 	}
@@ -78,29 +62,11 @@ func (r *Router) handleCompletion(w http.ResponseWriter, req *http.Request) {
 
 	r.logger.LogRequest(req.Method, req.URL.Path, completionReq.Model, req.RemoteAddr)
 	r.logger.Info("request metadata",
-		slog.String("model_type", entry.Type),
 		slog.String("session", strategyReq.SessionID()),
 		slog.Bool("stream", completionReq.Stream),
 	)
 
 	s.Handle(req.Context(), w, strategyReq)
-}
-
-func (r *Router) newStrategy(selector string, entry config.ModelEntry) (strategy.Strategy, error) {
-	switch entry.Type {
-	case config.ModelTypeChatCompletion:
-		return chatcompletion.NewStrategy(r.cfg, r.logger, entry.Provider, entry.Model), nil
-	case config.ModelTypeLlamaServer:
-		return llamaserver.NewStrategy(r.cfg, r.logger, r.supervisor, selector), nil
-	case config.ModelTypeSystemOne:
-		return nil, fmt.Errorf("model %q is type %s, use %s", selector, entry.Type, strategy.SystemOnePath)
-	case config.ModelTypeAnthropic:
-		return nil, fmt.Errorf("model %q is type %s, use %s", selector, entry.Type, strategy.MessagesPath)
-	case config.ModelTypeSDServer:
-		return nil, fmt.Errorf("model %q is type %s, use %s", selector, entry.Type, strategy.ImageGenerationsPath)
-	default:
-		return nil, fmt.Errorf("unsupported type %q", entry.Type)
-	}
 }
 
 type CompletionRequest struct {

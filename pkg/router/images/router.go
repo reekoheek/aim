@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"mime"
@@ -12,10 +11,7 @@ import (
 	"net/http"
 
 	"github.com/reekoheek/aim/internal/logger"
-	"github.com/reekoheek/aim/pkg/config"
-	"github.com/reekoheek/aim/pkg/lane"
 	"github.com/reekoheek/aim/pkg/strategy"
-	"github.com/reekoheek/aim/pkg/strategy/sdserver"
 )
 
 const (
@@ -33,17 +29,12 @@ var (
 type modelReader func(body []byte, contentType string) (string, error)
 
 type Router struct {
-	cfg        *config.Config
-	logger     *logger.Logger
-	supervisor *lane.Supervisor
+	resolver strategy.Resolver
+	logger   *logger.Logger
 }
 
-func New(cfg *config.Config, l *logger.Logger, supervisor *lane.Supervisor) *Router {
-	return &Router{
-		cfg:        cfg,
-		logger:     l,
-		supervisor: supervisor,
-	}
+func New(resolver strategy.Resolver, l *logger.Logger) *Router {
+	return &Router{resolver: resolver, logger: l}
 }
 
 func (r *Router) GenerationsHandler(w http.ResponseWriter, req *http.Request) {
@@ -75,15 +66,9 @@ func (r *Router) handle(w http.ResponseWriter, req *http.Request, path string, r
 		return
 	}
 
-	entry, err := r.cfg.ResolveModel(model)
+	s, err := r.resolver.Strategy(model, path)
 	if err != nil {
 		r.logger.LogError("failed to resolve model", err, slog.String("model", model))
-		strategy.WriteParamError(w, http.StatusBadRequest, strategy.ErrorTypeInvalidRequest, modelParam, err.Error())
-		return
-	}
-
-	s, err := r.newStrategy(model, entry, path)
-	if err != nil {
 		strategy.WriteParamError(w, http.StatusBadRequest, strategy.ErrorTypeInvalidRequest, modelParam, err.Error())
 		return
 	}
@@ -97,24 +82,8 @@ func (r *Router) handle(w http.ResponseWriter, req *http.Request, path string, r
 	}
 
 	r.logger.LogRequest(req.Method, req.URL.Path, model, req.RemoteAddr)
-	r.logger.Info("request metadata", slog.String("model_type", entry.Type))
 
 	s.Handle(req.Context(), w, strategyReq)
-}
-
-func (r *Router) newStrategy(selector string, entry config.ModelEntry, path string) (strategy.Strategy, error) {
-	switch entry.Type {
-	case config.ModelTypeSDServer:
-		return sdserver.NewStrategy(r.cfg, r.logger, r.supervisor, selector, path), nil
-	case config.ModelTypeChatCompletion, config.ModelTypeLlamaServer:
-		return nil, fmt.Errorf("model %q is type %s, use %s", selector, entry.Type, strategy.ChatCompletionsPath)
-	case config.ModelTypeSystemOne:
-		return nil, fmt.Errorf("model %q is type %s, use %s", selector, entry.Type, strategy.SystemOnePath)
-	case config.ModelTypeAnthropic:
-		return nil, fmt.Errorf("model %q is type %s, use %s", selector, entry.Type, strategy.MessagesPath)
-	default:
-		return nil, fmt.Errorf("unsupported type %q", entry.Type)
-	}
 }
 
 func jsonModel(body []byte, contentType string) (string, error) {

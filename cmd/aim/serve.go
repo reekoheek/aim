@@ -23,6 +23,7 @@ import (
 	"github.com/reekoheek/aim/pkg/router/messages"
 	"github.com/reekoheek/aim/pkg/router/systemone"
 	"github.com/reekoheek/aim/pkg/strategy"
+	"github.com/reekoheek/aim/pkg/strategy/legacy"
 	"github.com/reekoheek/aim/pkg/strategy/llamaserver"
 )
 
@@ -79,10 +80,11 @@ func serve(cfgFile string) error {
 	}
 
 	supervisor := lane.NewSupervisor(l)
-	chatCompletionRouter := chatcompletion.New(cfg, l, supervisor)
-	systemOneRouter := systemone.New(cfg, l, supervisor)
-	messagesRouter := messages.New(cfg, l, supervisor)
-	imagesRouter := images.New(cfg, l, supervisor)
+	resolver := legacy.NewResolver(cfg, supervisor, l)
+	chatCompletionRouter := chatcompletion.New(resolver, l)
+	systemOneRouter := systemone.New(resolver, l)
+	messagesRouter := messages.New(resolver, l)
+	imagesRouter := images.New(resolver, l)
 	serverCfg := cfg.DefaultServer()
 	addr := fmt.Sprintf("%s:%d", serverCfg.Host, serverCfg.Port)
 

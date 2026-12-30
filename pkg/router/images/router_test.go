@@ -2,21 +2,40 @@ package images
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/reekoheek/aim/internal/logger"
-	"github.com/reekoheek/aim/pkg/config"
-	"github.com/reekoheek/aim/pkg/lane"
 	"github.com/reekoheek/aim/pkg/strategy"
 )
 
+const servedModel = "served"
+
 var testLogger = logger.New("ERROR")
+
+type fakeResolver struct {
+	selector string
+	path     string
+	requests []*strategy.Request
+}
+
+func (r *fakeResolver) Strategy(selector string, path string) (strategy.Strategy, error) {
+	r.selector, r.path = selector, path
+	if selector != servedModel {
+		return nil, fmt.Errorf("model %q cannot be served", selector)
+	}
+	return strategy.Func(func(ctx context.Context, w http.ResponseWriter, req *strategy.Request) {
+		r.requests = append(r.requests, req)
+		w.WriteHeader(http.StatusAccepted)
+	}), nil
+}
 
 type formField struct {
 	name  string
@@ -45,24 +64,6 @@ func multipartBody(t *testing.T, fields []formField) (string, string) {
 	return body.String(), writer.FormDataContentType()
 }
 
-func newTestRouter(t *testing.T) *Router {
-	t.Helper()
-	cfg := &config.Config{
-		Models: map[string]config.ModelEntry{
-			"flux": {Type: config.ModelTypeSDServer, SDCpp: &config.SDCppEntry{
-				Lane: config.DefaultLane,
-				Bin:  filepath.Join(t.TempDir(), "missing-sd-server"),
-			}},
-			"chat":    {Type: config.ModelTypeChatCompletion, Provider: "p", Model: "upstream-chat"},
-			"local":   {Type: config.ModelTypeLlamaServer, LlamaCpp: &config.LlamaCppEntry{}},
-			"decider": {Type: config.ModelTypeSystemOne, Provider: "p", Model: "upstream-decider"},
-			"claude":  {Type: config.ModelTypeAnthropic, Provider: "p", Model: "upstream-claude"},
-		},
-		Providers: map[string]config.ProviderEntry{"p": {BaseURL: "http://127.0.0.1:1"}},
-	}
-	return New(cfg, testLogger, lane.NewSupervisor(testLogger))
-}
-
 type errorBody struct {
 	Error struct {
 		Message string  `json:"message"`
@@ -80,7 +81,7 @@ func decodeError(t *testing.T, recorder *httptest.ResponseRecorder) errorBody {
 	return got
 }
 
-func TestGenerationsHandler(t *testing.T) {
+func TestGenerationsHandlerRejectsInvalidRequest(t *testing.T) {
 	tests := []struct {
 		name        string
 		body        string
@@ -90,12 +91,7 @@ func TestGenerationsHandler(t *testing.T) {
 	}{
 		{name: "invalid JSON", body: `not json`, wantStatus: http.StatusBadRequest, wantType: strategy.ErrorTypeInvalidRequest, wantMessage: "invalid JSON"},
 		{name: "model missing", body: `{"prompt":"a cat"}`, wantStatus: http.StatusBadRequest, wantType: strategy.ErrorTypeInvalidRequest, wantMessage: "model is required"},
-		{name: "model not in config", body: `{"model":"missing"}`, wantStatus: http.StatusBadRequest, wantType: strategy.ErrorTypeInvalidRequest, wantMessage: `model "missing" not found in config`},
-		{name: "chat-completion model", body: `{"model":"chat"}`, wantStatus: http.StatusBadRequest, wantType: strategy.ErrorTypeInvalidRequest, wantMessage: `model "chat" is type chat-completion, use /v1/chat/completions`},
-		{name: "llama-server model", body: `{"model":"local"}`, wantStatus: http.StatusBadRequest, wantType: strategy.ErrorTypeInvalidRequest, wantMessage: `model "local" is type llama-server, use /v1/chat/completions`},
-		{name: "systemone model", body: `{"model":"decider"}`, wantStatus: http.StatusBadRequest, wantType: strategy.ErrorTypeInvalidRequest, wantMessage: `model "decider" is type systemone, use /v1/systemone`},
-		{name: "anthropic model", body: `{"model":"claude"}`, wantStatus: http.StatusBadRequest, wantType: strategy.ErrorTypeInvalidRequest, wantMessage: `model "claude" is type anthropic, use /v1/messages`},
-		{name: "sd-server model reaches sd-server", body: `{"model":"flux","prompt":"a cat"}`, wantStatus: http.StatusServiceUnavailable, wantType: strategy.ErrorTypeServer},
+		{name: "model the resolver rejects", body: `{"model":"other"}`, wantStatus: http.StatusBadRequest, wantType: strategy.ErrorTypeInvalidRequest, wantMessage: `model "other" cannot be served`},
 	}
 
 	for _, tt := range tests {
@@ -103,7 +99,7 @@ func TestGenerationsHandler(t *testing.T) {
 			recorder := httptest.NewRecorder()
 			req := httptest.NewRequest(http.MethodPost, strategy.ImageGenerationsPath, strings.NewReader(tt.body))
 			req.Header.Set("Content-Type", strategy.JSONContentType)
-			newTestRouter(t).GenerationsHandler(recorder, req)
+			New(&fakeResolver{}, testLogger).GenerationsHandler(recorder, req)
 
 			if recorder.Code != tt.wantStatus {
 				t.Errorf("status %d, want %d", recorder.Code, tt.wantStatus)
@@ -119,7 +115,7 @@ func TestGenerationsHandler(t *testing.T) {
 	}
 }
 
-func TestEditsHandler(t *testing.T) {
+func TestEditsHandlerRejectsInvalidRequest(t *testing.T) {
 	tests := []struct {
 		name        string
 		fields      []formField
@@ -131,8 +127,7 @@ func TestEditsHandler(t *testing.T) {
 		{name: "not multipart", contentType: strategy.JSONContentType, wantStatus: http.StatusBadRequest, wantType: strategy.ErrorTypeInvalidRequest, wantMessage: errNotMultipart.Error()},
 		{name: "multipart without boundary", contentType: "multipart/form-data", wantStatus: http.StatusBadRequest, wantType: strategy.ErrorTypeInvalidRequest, wantMessage: errNotMultipart.Error()},
 		{name: "model missing", fields: []formField{{name: "prompt", value: "a hat"}}, wantStatus: http.StatusBadRequest, wantType: strategy.ErrorTypeInvalidRequest, wantMessage: "model is required"},
-		{name: "llama-server model", fields: []formField{{name: "model", value: "local"}}, wantStatus: http.StatusBadRequest, wantType: strategy.ErrorTypeInvalidRequest, wantMessage: `model "local" is type llama-server, use /v1/chat/completions`},
-		{name: "sd-server model after image reaches sd-server", fields: []formField{{name: "image", value: "png", file: true}, {name: "model", value: "flux"}}, wantStatus: http.StatusServiceUnavailable, wantType: strategy.ErrorTypeServer},
+		{name: "model the resolver rejects", fields: []formField{{name: "model", value: "other"}}, wantStatus: http.StatusBadRequest, wantType: strategy.ErrorTypeInvalidRequest, wantMessage: `model "other" cannot be served`},
 	}
 
 	for _, tt := range tests {
@@ -144,7 +139,7 @@ func TestEditsHandler(t *testing.T) {
 			recorder := httptest.NewRecorder()
 			req := httptest.NewRequest(http.MethodPost, strategy.ImageEditsPath, strings.NewReader(body))
 			req.Header.Set("Content-Type", contentType)
-			newTestRouter(t).EditsHandler(recorder, req)
+			New(&fakeResolver{}, testLogger).EditsHandler(recorder, req)
 
 			if recorder.Code != tt.wantStatus {
 				t.Errorf("status %d, want %d", recorder.Code, tt.wantStatus)
@@ -187,6 +182,41 @@ func TestMultipartModel(t *testing.T) {
 			}
 			if got != tt.want {
 				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestHandlersPassRequestToStrategy(t *testing.T) {
+	editsBody, editsContentType := multipartBody(t, []formField{{name: "image", value: "png", file: true}, {name: "model", value: servedModel}})
+	tests := []struct {
+		path        string
+		body        string
+		contentType string
+		handler     func(r *Router) http.HandlerFunc
+	}{
+		{path: strategy.ImageGenerationsPath, body: `{ "model": "served" }`, contentType: strategy.JSONContentType, handler: func(r *Router) http.HandlerFunc { return r.GenerationsHandler }},
+		{path: strategy.ImageEditsPath, body: editsBody, contentType: editsContentType, handler: func(r *Router) http.HandlerFunc { return r.EditsHandler }},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			resolver := &fakeResolver{}
+			req := httptest.NewRequest(http.MethodPost, tt.path+"?beta=true", strings.NewReader(tt.body))
+			req.Header.Set("Content-Type", tt.contentType)
+			recorder := httptest.NewRecorder()
+
+			tt.handler(New(resolver, testLogger))(recorder, req)
+
+			if recorder.Code != http.StatusAccepted || len(resolver.requests) != 1 {
+				t.Fatalf("status %d after %d requests, want %d after 1", recorder.Code, len(resolver.requests), http.StatusAccepted)
+			}
+			if resolver.path != tt.path {
+				t.Errorf("path %q, want %q", resolver.path, tt.path)
+			}
+			want := &strategy.Request{Body: []byte(tt.body), ContentType: tt.contentType, Headers: req.Header, Query: "beta=true", Errors: strategy.OpenAIErrors{}}
+			if got := resolver.requests[0]; !reflect.DeepEqual(got, want) {
+				t.Errorf("request %+v, want %+v", got, want)
 			}
 		})
 	}

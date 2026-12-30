@@ -2,45 +2,33 @@ package messages
 
 import (
 	"encoding/json"
-	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 
 	"github.com/reekoheek/aim/internal/logger"
-	"github.com/reekoheek/aim/pkg/config"
-	"github.com/reekoheek/aim/pkg/lane"
 	"github.com/reekoheek/aim/pkg/strategy"
-	"github.com/reekoheek/aim/pkg/strategy/anthropic"
-	"github.com/reekoheek/aim/pkg/strategy/llamaserver"
 )
 
-type strategyFactory func(selector string, entry config.ModelEntry) (strategy.Strategy, error)
-
 type Router struct {
-	cfg        *config.Config
-	logger     *logger.Logger
-	supervisor *lane.Supervisor
-	errors     strategy.AnthropicErrors
+	resolver strategy.Resolver
+	logger   *logger.Logger
+	errors   strategy.AnthropicErrors
 }
 
-func New(cfg *config.Config, l *logger.Logger, supervisor *lane.Supervisor) *Router {
-	return &Router{
-		cfg:        cfg,
-		logger:     l,
-		supervisor: supervisor,
-	}
+func New(resolver strategy.Resolver, l *logger.Logger) *Router {
+	return &Router{resolver: resolver, logger: l}
 }
 
 func (r *Router) Handler(w http.ResponseWriter, req *http.Request) {
-	r.handle(w, req, r.newMessagesStrategy)
+	r.handle(w, req, strategy.MessagesPath)
 }
 
 func (r *Router) CountTokensHandler(w http.ResponseWriter, req *http.Request) {
-	r.handle(w, req, r.newCountTokensStrategy)
+	r.handle(w, req, strategy.CountTokensPath)
 }
 
-func (r *Router) handle(w http.ResponseWriter, req *http.Request, newStrategy strategyFactory) {
+func (r *Router) handle(w http.ResponseWriter, req *http.Request, path string) {
 	body, err := io.ReadAll(req.Body)
 	if err != nil {
 		r.logger.LogError("failed to read request body", err)
@@ -60,15 +48,9 @@ func (r *Router) handle(w http.ResponseWriter, req *http.Request, newStrategy st
 		return
 	}
 
-	entry, err := r.cfg.ResolveModel(messagesReq.Model)
+	s, err := r.resolver.Strategy(messagesReq.Model, path)
 	if err != nil {
 		r.logger.LogError("failed to resolve model", err, slog.String("model", messagesReq.Model))
-		r.errors.WriteError(w, http.StatusBadRequest, strategy.ErrorTypeInvalidRequest, err.Error())
-		return
-	}
-
-	s, err := newStrategy(messagesReq.Model, entry)
-	if err != nil {
 		r.errors.WriteError(w, http.StatusBadRequest, strategy.ErrorTypeInvalidRequest, err.Error())
 		return
 	}
@@ -83,47 +65,11 @@ func (r *Router) handle(w http.ResponseWriter, req *http.Request, newStrategy st
 
 	r.logger.LogRequest(req.Method, req.URL.Path, messagesReq.Model, req.RemoteAddr)
 	r.logger.Info("request metadata",
-		slog.String("model_type", entry.Type),
 		slog.String("session", strategyReq.SessionID()),
 		slog.Bool("stream", messagesReq.Stream),
 	)
 
 	s.Handle(req.Context(), w, strategyReq)
-}
-
-func (r *Router) newMessagesStrategy(selector string, entry config.ModelEntry) (strategy.Strategy, error) {
-	switch entry.Type {
-	case config.ModelTypeAnthropic:
-		return anthropic.NewStrategy(r.cfg, r.logger, entry.Provider, entry.Model, strategy.MessagesPath), nil
-	case config.ModelTypeLlamaServer:
-		return llamaserver.NewMessagesStrategy(r.cfg, r.logger, r.supervisor, selector), nil
-	default:
-		return nil, otherEndpointError(selector, entry)
-	}
-}
-
-func (r *Router) newCountTokensStrategy(selector string, entry config.ModelEntry) (strategy.Strategy, error) {
-	switch entry.Type {
-	case config.ModelTypeAnthropic:
-		return anthropic.NewStrategy(r.cfg, r.logger, entry.Provider, entry.Model, strategy.CountTokensPath), nil
-	case config.ModelTypeLlamaServer:
-		return llamaserver.NewCountTokensStrategy(r.cfg, r.logger, r.supervisor, selector), nil
-	default:
-		return nil, otherEndpointError(selector, entry)
-	}
-}
-
-func otherEndpointError(selector string, entry config.ModelEntry) error {
-	switch entry.Type {
-	case config.ModelTypeChatCompletion:
-		return fmt.Errorf("model %q is type %s, use %s", selector, entry.Type, strategy.ChatCompletionsPath)
-	case config.ModelTypeSystemOne:
-		return fmt.Errorf("model %q is type %s, use %s", selector, entry.Type, strategy.SystemOnePath)
-	case config.ModelTypeSDServer:
-		return fmt.Errorf("model %q is type %s, use %s", selector, entry.Type, strategy.ImageGenerationsPath)
-	default:
-		return fmt.Errorf("unsupported type %q", entry.Type)
-	}
 }
 
 type MessagesRequest struct {
